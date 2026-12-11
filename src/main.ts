@@ -6,14 +6,14 @@ import { api } from './api';
 import { bundledChangelog, releasesSince, type Release } from './changelog';
 import { compareVersions, timeAgo, type RecentConversation } from './claude';
 import { collections } from './collections';
-import { baseName, deleteGroup, groupColor, groupPath, newGroup, ownerSession, sessionColor, uid } from './config';
+import { baseName, deleteGroup, groupColor, groupPath, newGroup, ownerSession, pathKey, sessionColor, uid } from './config';
 import { connectionCommand, connectionKindName, connectionLabel, connectionTarget, newSshConnection, parseQuickConnect } from './connection';
 import { choiceDialog, confirmDialog, isDialogOpen, promptDialog, toast } from './dialogs';
 import { FilesPane } from './filesPane';
 import { appendText } from './note';
 import { latestNote, NotePane } from './notePane';
 import { askNewWorktree, askRemoveWorktree } from './worktreeDialog';
-import { folderInWorktree, isInside } from './worktrees';
+import { folderInWorktree, isInside, worktreeBase, worktreeOf } from './worktrees';
 import { clamp, h, isEditableTarget, setChildren } from './dom';
 import { icons, type IconName } from './icons';
 import { importSessions } from './importDialog';
@@ -393,10 +393,40 @@ class App {
       toast('Open a terminal in a folder first: the Files pane shows its files.');
       return false;
     }
-    // In a worktree, what changed is everything since it started (committed or not).
-    const wt = isTerminal(pane) ? pane.spec.worktree : undefined;
-    this.workspace.openFiles(root, wt?.base ? { base: wt.base, baseLabel: wt.base.startsWith('merge-base:') ? wt.base.slice(11) : `${wt.base.slice(0, 7)} (where ${wt.branch} started)` } : {});
+    void this.openFilesOf(pane, root);
     return true;
+  }
+
+  /**
+   * Opens the files `pane` works on, from `root` (see filesRoot). A terminal listed under its session
+   * can work in another worktree of the repository: its shell went there with `cd`, or the Claude Code
+   * running in it did (`claude -w`, or mid-conversation). Then it is that worktree's files.
+   */
+  private async openFilesOf(pane: WorkspacePane | null, root: string): Promise<void> {
+    const wt = isTerminal(pane) ? pane.spec.worktree : undefined;
+    // In a worktree made here, what changed is everything since it started (committed or not).
+    const own = (w: NonNullable<typeof wt>) => ({ base: w.base, baseLabel: w.base.startsWith('merge-base:') ? w.base.slice(11) : `${w.base.slice(0, 7)} (where ${w.branch} started)` });
+    if (isTerminal(pane) && !pane.connection) {
+      const where = (await pane.claudeFolder()) ?? pane.cwd;
+      // Elsewhere, or deeper in: Claude Code keeps its worktrees inside the repository (`.claude\worktrees`).
+      if (where && pathKey(where) !== pathKey(root)) {
+        const info = await api.worktreeInfo(root).catch(() => null);
+        const now = info && worktreeOf(where, info.worktrees);
+        if (info && now && pathKey(now.path) !== pathKey(worktreeOf(root, info.worktrees)?.path ?? '')) {
+          const madeHere = wt?.base && pathKey(wt.path) === pathKey(now.path);
+          this.workspace.openFiles(folderInWorktree(now.path, info.prefix), madeHere ? own(wt) : worktreeBase(now, info));
+          return;
+        }
+        // Somewhere else altogether: the repository it is in there (or that folder), not the session's.
+        if (!isInside(where, root) && !now) {
+          const there = await api.worktreeInfo(where).catch(() => null);
+          const w = there && worktreeOf(there.top, there.worktrees);
+          this.workspace.openFiles(there?.top ?? where, there && w ? worktreeBase(w, there) : {});
+          return;
+        }
+      }
+    }
+    this.workspace.openFiles(root, wt?.base ? own(wt) : {});
   }
 
   /** A request pane's group, environment (a menu to change it) and file. */
@@ -860,9 +890,6 @@ class App {
     const info = await api.worktreeInfo(s.cwd).catch((e) => (toast(String(e), 'error'), undefined));
     if (info === undefined) return;
     if (!info) return toast(`${s.name} isn't in a git repository.`);
-    const main = info.worktrees.find((w) => w.main);
-    // A worktree found here (not made in this run) is compared with where it left the main branch.
-    const base = main?.branch ? `merge-base:${main.branch}` : 'HEAD';
     const linked = info.worktrees.filter((w) => !w.main);
     const entries: MenuEntry[] = [
       { label: 'New worktree…', icon: 'plus', action: () => void this.openInNewWorktree(s, 'tab') },
@@ -871,7 +898,9 @@ class App {
         ? linked.map((w): MenuEntry => {
             const branch = w.branch ?? `(${w.head.slice(0, 7)})`;
             const cwd = folderInWorktree(w.path, info.prefix);
-            const ref = { path: w.path, branch: w.branch ?? '', base };
+            // A worktree found here (not made in this run) is compared with where it left the main branch.
+            const compare = worktreeBase(w, info);
+            const ref = { path: w.path, branch: w.branch ?? '', base: compare.base };
             return {
               label: `${branch}${w.prunable ? ' (folder gone)' : ''}`,
               icon: 'folder',
@@ -883,7 +912,7 @@ class App {
                         ? { label: `Run ${s.command.length > 20 ? `${s.command.slice(0, 19)}…` : s.command} here`, icon: 'play' as const, action: () => this.openInWorktree(s, ref, cwd, 'tab', false) }
                         : null,
                       { label: 'Open a terminal here', icon: 'terminal' as const, action: () => this.openInWorktree(s, ref, cwd, 'tab', true) },
-                      { label: 'Show files', icon: 'files' as const, action: () => void this.workspace.openFiles(cwd, { base, baseLabel: main?.branch ?? '' }) },
+                      { label: 'Show files', icon: 'files' as const, action: () => void this.workspace.openFiles(cwd, compare) },
                     ].filter((e): e is NonNullable<typeof e> => !!e)),
                 'separator',
                 { label: 'Remove worktree…', icon: 'trash', danger: true, action: () => void this.removeWorktree({ path: w.path, branch: w.branch }, s.cwd) },
@@ -978,7 +1007,9 @@ class App {
         if (!isTerminal(p)) continue;
         // Opened from a session, or (for ad-hoc terminals) sitting in a session's directory.
         const owner = this.workspace.ownerOf(p)?.id ?? null;
-        const inWorktree = p.spec.worktree && isInside(p.cwd, p.spec.worktree.path) ? p.spec.worktree.branch : '';
+        // Its branch when it is in a worktree: one made here, or another one of the repository it went to.
+        const repo = p.connection ? null : this.workspace.repoOf(p);
+        const inWorktree = p.spec.worktree && isInside(p.cwd, p.spec.worktree.path) ? p.spec.worktree.branch : repo?.linked ? (repo.branch ?? '') : '';
         const shell = p.connection ? connectionKindName(p.connection.kind) : inWorktree || (p.shell?.name ?? '');
         // Same name as the tab (a renamed tab's name applies when it is the only pane).
         const label = (panes.length === 1 ? tab.customTitle : null) || this.workspace.paneLabel(p);
@@ -1091,7 +1122,7 @@ class App {
       });
     }
     const filesRoot = this.filesRoot(this.workspace.activePane());
-    if (filesRoot) items.push({ label: `Show files of ${baseName(filesRoot)}`, detail: filesRoot, icon: 'files', run: () => void this.workspace.openFiles(filesRoot) });
+    if (filesRoot) items.push({ label: `Show files of ${baseName(filesRoot)}`, detail: filesRoot, icon: 'files', run: () => void this.showFiles(this.workspace.activePane()) });
     items.push({ label: 'Open directory…', icon: 'folder', run: (placement) => void this.openDirectory(placement) });
     items.push({ label: 'New note', icon: 'note', detail: 'Text to keep: commands, log output…', keywords: ['notepad', 'scratch'], run: (placement) => this.newNote(placement) });
     items.push({ label: 'Open text file as note…', icon: 'file', run: (placement) => void this.openNoteFile(placement) });

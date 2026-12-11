@@ -36,6 +36,8 @@ pub struct RepoInfo {
     /// The folder within it (`api/`), so a worktree opens at the same place.
     pub prefix: String,
     pub branch: Option<String>,
+    /// The repository's main branch (origin/HEAD, main or master), which a worktree is compared with.
+    pub main_branch: Option<String>,
     pub worktrees: Vec<Worktree>,
 }
 
@@ -121,7 +123,8 @@ pub fn info(folder: &Path) -> Result<Option<RepoInfo>, String> {
     let top = g.windows_path(&g.ok(&["rev-parse", "--show-toplevel"], QUICK)?);
     let worktrees = parse_worktrees(&g.ok(&["worktree", "list", "--porcelain"], QUICK)?, |p| g.windows_path(p));
     let branch = g.ok(&["symbolic-ref", "--short", "-q", "HEAD"], QUICK).ok().map(|b| b.trim().to_string()).filter(|b| !b.is_empty());
-    Ok(Some(RepoInfo { top, prefix, branch, worktrees }))
+    let main_branch = crate::git::main_branch(&g);
+    Ok(Some(RepoInfo { top, prefix, branch, main_branch, worktrees }))
 }
 
 /// A name git takes for a new branch (and that can't be read as an option).

@@ -456,6 +456,14 @@ impl ClaudeFinder {
         self.find_proc(known).map(|c| c.session_id)
     }
 
+    /// The folder the Claude Code in this terminal works in now (a worktree it moved into), as a
+    /// Windows path. None in WSL, whose Linux paths the Files pane can't open as they are.
+    pub fn folder(&self, known: &str) -> Option<String> {
+        let ClaudeHome::Windows { dir, .. } = self.0.claude.as_ref()? else { return None };
+        let c = self.find_proc(known)?;
+        crate::claude::current_folder(dir, &c.session_id).or(Some(c.cwd))
+    }
+
     /// The Claude Code running in this terminal, with its version and whether it is working.
     pub fn find_proc(&self, known: &str) -> Option<ClaudeProc> {
         let session = &self.0;

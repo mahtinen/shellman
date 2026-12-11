@@ -68,6 +68,31 @@ pub fn recent(claude_dir: &Path, cwd: &str, linux: bool, limit: usize) -> Vec<Co
         .collect()
 }
 
+/// The folder the conversation `id` is in now: the newest record that names one. Claude moves into a
+/// worktree (`claude -w`, or mid-conversation) and its shell's `cd` moves it too, while the terminal's
+/// own shell stays where it was. None when the transcript isn't found or names no folder.
+pub fn current_folder(claude_dir: &Path, id: &str) -> Option<String> {
+    // The id becomes part of a file name: only Claude's own uuids.
+    if !is_uuid(id) {
+        return None;
+    }
+    let file_name = format!("{id}.jsonl");
+    let path = std::fs::read_dir(claude_dir.join("projects")).ok()?.flatten().map(|d| d.path().join(&file_name)).find(|p| p.is_file())?;
+    let mut file = File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    let tail = read_range(&mut file, len.saturating_sub(TAIL), len)?;
+    last_cwd(&tail, len > TAIL)
+}
+
+/// The folder the last record that names one gives. `cut`: the first line is only the end of one.
+fn last_cwd(part: &[u8], cut: bool) -> Option<String> {
+    let text = String::from_utf8_lossy(part);
+    text.lines().skip(usize::from(cut)).collect::<Vec<_>>().into_iter().rev().find_map(|line| {
+        let v: serde_json::Value = serde_json::from_str(line).ok()?;
+        v.get("cwd")?.as_str().filter(|s| !s.is_empty()).map(str::to_string)
+    })
+}
+
 /// Claude's folder name for a project: every character but a letter or digit becomes `-`
 /// (`C:\Projects\app` → `C--Projects-app`), counted in UTF-16 like Claude does.
 pub fn project_dir_name(cwd: &str) -> String {
@@ -278,6 +303,20 @@ not json"#,
         let got: Vec<_> = recent(&dir, cwd, false, 10).into_iter().map(|c| (c.id, c.title, c.subfolder)).collect();
         assert_eq!(got, [("00000000-0000-4000-8000-00000000000f".into(), "Moved".into(), String::new()), ("00000000-0000-4000-8000-00000000000b".into(), "hello".into(), r".claude\worktrees\x".into()), ("00000000-0000-4000-8000-00000000000a".into(), "First".into(), String::new())]);
         assert_eq!(recent(&dir, cwd, false, 1).len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn current_folder_is_the_newest_record_naming_one() {
+        assert_eq!(last_cwd(b"{\"cwd\":\"C:\\\\app\"}\n{\"cwd\":\"C:\\\\app\\\\.claude\\\\worktrees\\\\x\"}\n{\"type\":\"ai-title\"}\n", false).as_deref(), Some(r"C:\app\.claude\worktrees\x"));
+        assert_eq!(last_cwd(b"half\"cwd\":\"/a\"}\n{\"type\":\"user\"}", true), None);
+        let dir = temp_dir("current");
+        let user = |cwd: &str| format!(r#"{{"type":"user","cwd":{}}}"#, serde_json::to_string(cwd).unwrap());
+        let id = "00000000-0000-4000-8000-00000000000c";
+        write(&dir, "C--Projects-app", id, &[&user(r"C:\Projects\app"), &user(r"C:\Projects\app\.claude\worktrees\fix"), r#"{"type":"ai-title","aiTitle":"Fix"}"#]);
+        assert_eq!(current_folder(&dir, id).as_deref(), Some(r"C:\Projects\app\.claude\worktrees\fix"));
+        assert_eq!(current_folder(&dir, "00000000-0000-4000-8000-0000000000ff"), None);
+        assert_eq!(current_folder(&dir, r"..\x"), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

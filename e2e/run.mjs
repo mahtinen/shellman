@@ -388,11 +388,15 @@ if (phase === 'main') {
     await key('Enter', 'Enter', 13);
     await waitFor(`__t.ws.tabs.length === 3 && !document.querySelector('.palette')`, 3000, '3 tabs');
     await waitFor(`__t.text().includes('startup-ok')`, 15000);
-    // The tree under the session lists both terminals opened from it (plus ad-hoc ones in its directory).
+    // The tree under the session lists the terminals opened from it that are in its folder (plus ad-hoc
+    // ones there). The first one went to the parent folder with cd: it is with the other terminals now.
     await waitFor(`(() => {
       const rows = [...(document.querySelector('.session-row + .term-tree')?.querySelectorAll('.term-row') ?? [])].map((r) => r.dataset.pane);
-      const fromSession = __t.panes().filter((p) => p.spec.sessionId).map((p) => p.id);
-      return fromSession.length === 2 && fromSession.every((id) => rows.includes(id))
+      const fromSession = __t.panes().filter((p) => p.spec.sessionId);
+      const inside = fromSession.filter((p) => p.cwd === ${js(REPO)}).map((p) => p.id);
+      const left = fromSession.filter((p) => p.cwd === ${js(PARENT)}).map((p) => p.id);
+      return inside.length === 1 && left.length === 1 && rows.includes(inside[0]) && !rows.includes(left[0])
+        && !!document.querySelector('.term-row[data-pane="' + left[0] + '"]')
         && document.querySelector('.session-row .badge')?.textContent === String(rows.length);
     })()`, 3000, 'session terminal tree');
   });
@@ -2016,6 +2020,34 @@ if (phase === 'main') {
       const files = `[...__t.ws.panes.values()].find((p) => p.kind === 'files')`;
       await waitFor(`${files}?.changeCount === 2 && ${files}.root.toLowerCase() === ${js(tree.toLowerCase())}`, 10000, 'worktree changes');
 
+      // The branch at the bottom of the Files pane lists the repository's worktrees, Claude Code's own
+      // inside the repository too; picking one shows its files in the pane's place.
+      const fix = path.join(repo, '.claude', 'worktrees', 'fix');
+      git(repo, 'worktree', 'add', '-q', '-b', 'worktree-fix', fix);
+      fs.writeFileSync(path.join(fix, 'fix.ts'), 'x\n');
+      await click('.files-pane .fp-branch');
+      await waitFor(`!!${menuItem('worktree-fix')} && !!${menuItem('main')}`, 5000, 'worktrees menu in the Files pane');
+      await ev(`${menuItem('worktree-fix')}.dispatchEvent(new MouseEvent('click', { bubbles: true }))`);
+      await waitFor(`${files}?.root.toLowerCase() === ${js(fix.toLowerCase())} && ${files}.changeCount === 1`, 10000, 'Files of the other worktree');
+      assert((await ev(`[...__t.ws.panes.values()].filter((p) => p.kind === 'files').length`)) === 1, 'the Files pane was replaced');
+      await ev(`__t.ws.closePane(${files}.id)`);
+
+      // Show files follows a terminal that went into another worktree, though it is listed under its session.
+      const term = `[...__t.ws.panes.values()].find((p) => p.kind === 'terminal' && p.spec.worktree?.branch === 'claude/shop-1')`;
+      await ev(`__t.ws.setActivePane(${term}.id, true); ${term}.focus()`);
+      await type(`cd '${fix}'`);
+      await key('Enter', 'Enter', 13);
+      await waitFor(`${term}.cwd.toLowerCase() === ${js(fix.toLowerCase())}`, 8000, 'terminal in the other worktree');
+      await ev(`__t.app.showFiles(${term})`);
+      await waitFor(`${files}?.root.toLowerCase() === ${js(fix.toLowerCase())}`, 10000, 'Show files of the worktree the terminal is in');
+      await ev(`__t.ws.closePane(${files}.id)`);
+      await ev(`${term}.focus()`);
+      await type(`cd '${tree}'`);
+      await key('Enter', 'Enter', 13);
+      await waitFor(`${term}.cwd.toLowerCase() === ${js(tree.toLowerCase())}`, 8000, 'terminal back in its worktree');
+      await ev(`__t.app.showFiles(${term})`);
+      await waitFor(`${files}?.root.toLowerCase() === ${js(tree.toLowerCase())}`, 10000, 'Show files of its own worktree again');
+
       // Removing says the commit is only on that branch; with the branch deleted, both are gone.
       await ev(`void __t.app.removeWorktree({ path: ${js(tree)}, branch: 'claude/shop-1' }, ${js(repo)})`);
       await waitFor(`[...document.querySelectorAll('.dialog .wt-warn')].some((p) => p.textContent.includes('only on claude/shop-1'))`, 5000, 'remove dialog');
@@ -2041,6 +2073,83 @@ if (phase === 'main') {
         return true;
       })()`).catch(() => undefined);
       // The shells that were in the folders take a moment to exit.
+      await sleep(1500);
+      try {
+        fs.rmSync(base, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
+      } catch (e) {
+        console.log(`       (could not remove ${base}: ${e.code})`);
+      }
+    }
+  });
+
+  await step('a terminal that goes into a worktree of another session\'s repository is listed there and shows its files', async () => {
+    const { execFileSync } = await import('node:child_process');
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'shellman-e2e-wt2-'));
+    const other = path.join(base, 'other');
+    const repo = path.join(base, 'shop');
+    const fix = path.join(base, 'shop-fix');
+    const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    const row = (name) => `[...document.querySelectorAll('.session-row')].find((r) => r.querySelector('.session-name span')?.textContent === ${js(name)})`;
+    const files = `[...__t.ws.panes.values()].find((p) => p.kind === 'files')`;
+    try {
+      fs.mkdirSync(other);
+      fs.mkdirSync(repo);
+      fs.writeFileSync(path.join(repo, 'app.ts'), 'export const a = 1;\n');
+      git(repo, 'init', '-q', '-b', 'main');
+      for (const [k, v] of [['user.name', 'Test'], ['user.email', 'test@example.com'], ['commit.gpgsign', 'false'], ['core.autocrlf', 'false']]) git(repo, 'config', k, v);
+      git(repo, 'add', '.');
+      git(repo, 'commit', '-q', '-m', 'init');
+      // The main folder is on a feature branch; the worktree next to it is compared with main all the same.
+      git(repo, 'checkout', '-q', '-b', 'feature');
+      git(repo, 'worktree', 'add', '-q', '-b', 'fix-login-with-a-branch-name-much-too-long-for-the-footer', fix, 'main');
+      fs.writeFileSync(path.join(fix, 'app.ts'), 'export const a = 2;\n');
+      git(fix, 'commit', '-q', '-am', 'fix');
+      fs.writeFileSync(path.join(fix, 'notes.md'), 'x\n');
+      await ev(`__shellmanStore.update((c) => {
+        c.sessions.push({ id: 's-wt2-other', name: 'Other', groupId: null, connection: null, cwd: ${js(other)}, command: '', shellId: 'powershell', color: '', env: {}, collapsed: false, newWorktree: false });
+        c.sessions.push({ id: 's-wt2-shop', name: 'Shop2', groupId: null, connection: null, cwd: ${js(repo)}, command: '', shellId: 'powershell', color: '', env: {}, collapsed: false, newWorktree: false });
+      })`);
+      await waitFor(`!!${row('Other')} && !!${row('Shop2')}`, 3000, 'session rows');
+      await ev(`${row('Other')}.click()`);
+      await waitFor(`__t.active()?.spec?.sessionId === 's-wt2-other' && __t.text().includes(${prompt(other)})`, 15000, 'terminal of Other');
+      const term = `__t.panes().find((p) => p.spec.sessionId === 's-wt2-other')`;
+      await ev(`${term}.focus()`);
+      await type(`cd ..\\shop-fix`);
+      await key('Enter', 'Enter', 13);
+      await waitFor(`${term}.cwd.toLowerCase() === ${js(fix.toLowerCase())}`, 8000, 'terminal in the worktree');
+      // Listed under the session of the repository, with the worktree's branch.
+      await waitFor(`__t.ws.ownerOf(${term})?.id === 's-wt2-shop'`, 8000, 'owned by the repository\'s session');
+      await waitFor(`${row('Shop2')}.nextElementSibling?.querySelector('.term-row[data-pane="' + ${term}.id + '"]')?.textContent.includes('fix-login')`, 5000, 'listed under Shop2 with its branch');
+      // Its files are the worktree's, everything done in it since it left main.
+      await ev(`__t.app.showFiles(${term})`);
+      await waitFor(`${files}?.root.toLowerCase() === ${js(fix.toLowerCase())} && ${files}.changeCount === 2`, 10000, 'Files of the worktree');
+      await waitFor(`document.querySelector('.files-pane .fp-branch')?.textContent.includes('2 worktrees')`, 5000, 'worktree count in the footer');
+      // A long branch name is shortened on a line of its own: everything in the footer stays inside it.
+      const spill = await ev(`(() => {
+        const foot = document.querySelector('.files-pane .fp-foot').getBoundingClientRect();
+        return [...document.querySelectorAll('.files-pane .fp-foot > *')].filter((e) => { const r = e.getBoundingClientRect(); return r.width && (r.left < foot.left - 0.5 || r.right > foot.right + 0.5); }).map((e) => e.className);
+      })()`);
+      assert(spill.length === 0, 'footer content spills out: ' + spill.join(', '));
+      await ev(`__t.ws.closePane(${files}.id)`);
+
+      // Outside every session's folder (and every repository of one), it is an "other" terminal: no
+      // longer the session it was opened from, and named after its folder.
+      await ev(`${term}.focus()`);
+      await type('cd ..');
+      await key('Enter', 'Enter', 13);
+      await waitFor(`${term}.cwd.toLowerCase() === ${js(base.toLowerCase())}`, 8000, 'terminal outside every session');
+      await waitFor(`!__t.ws.ownerOf(${term})`, 8000, 'no session owns it');
+      await waitFor(`!${row('Other')}.nextElementSibling?.querySelector('.term-row[data-pane="' + ${term}.id + '"]') && !${row('Shop2')}.nextElementSibling?.querySelector('.term-row[data-pane="' + ${term}.id + '"]') && !!document.querySelector('.term-row[data-pane="' + ${term}.id + '"]')`, 5000, 'listed with the other terminals');
+      assert((await ev(`__t.ws.paneLabel(${term})`)) !== 'Other', 'still named after the session it left');
+      await ev(`__t.app.showFiles(${term})`);
+      await waitFor(`${files}?.root.toLowerCase() === ${js(base.toLowerCase())}`, 10000, 'Files of the folder it is in');
+      await ev(`__t.ws.closePane(${files}.id)`);
+    } finally {
+      await ev(`(() => {
+        for (const t of [...__t.ws.tabs]) if (__t.ws.panesOf(t).some((p) => (p.cwd ?? p.root ?? '').toLowerCase().startsWith(${js(base.toLowerCase())}))) __t.ws.removeTab(t);
+        __shellmanStore.update((c) => { c.sessions = c.sessions.filter((s) => !s.id.startsWith('s-wt2-')); });
+        return true;
+      })()`).catch(() => undefined);
       await sleep(1500);
       try {
         fs.rmSync(base, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });

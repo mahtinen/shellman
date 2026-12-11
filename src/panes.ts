@@ -7,7 +7,7 @@ import { h } from './dom';
 import { icons } from './icons';
 import type { Match } from './keys';
 import type { Pane } from './pane';
-import type { SnapshotLeaf } from './snapshot';
+import type { FilesRef, SnapshotLeaf } from './snapshot';
 import type { Settings } from './types';
 
 export type HeaderAction = 'zoom' | 'tab' | 'close';
@@ -67,6 +67,8 @@ export interface PaneEvents {
   onShortcut(pane: WorkspacePane, match: Match): boolean;
   onContextMenu(pane: WorkspacePane, e: MouseEvent): void;
   onHeaderAction(pane: WorkspacePane, action: HeaderAction): void;
+  /** A Files pane shows another folder (another worktree) in its place. */
+  onSwitchFiles(pane: WorkspacePane, ref: FilesRef): void;
 }
 
 export const isTerminal = (p: WorkspacePane | null | undefined): p is Pane => p?.kind === 'terminal';

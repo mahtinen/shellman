@@ -4,7 +4,8 @@ import { choiceDialog, confirmDialog, toast } from './dialogs';
 import { FilesPane } from './filesPane';
 import { nextNoteName } from './note';
 import { NotePane } from './notePane';
-import { isInside } from './worktrees';
+import { repoOfFolder } from './folderRepos';
+import { isInside, type FolderRepo } from './worktrees';
 import { h } from './dom';
 import { icons } from './icons';
 import type { Match } from './keys';
@@ -266,6 +267,13 @@ export class Workspace implements PaneHost, RequestHost {
     else void this.requestClosePane(pane.id);
   }
 
+  onSwitchFiles(pane: WorkspacePane, ref: FilesRef): void {
+    const open = [...this.panes.values()].find((p): p is FilesPane => p instanceof FilesPane && p.isFor(ref.root));
+    if (open) return this.setActivePane(open.id, true);
+    const tab = this.paneTab.get(pane.id);
+    if (tab) this.replacePane(tab, pane, new FilesPane(ref, this));
+  }
+
   // ---- queries --------------------------------------------------------
 
   get activeTab(): Tab | null {
@@ -305,12 +313,34 @@ export class Workspace implements PaneHost, RequestHost {
     // A worktree of a session's repository is outside the session's folder, but it is still the session's.
     const wt = pane.spec.worktree;
     if (wt && isInside(pane.cwd, wt.path)) return store.session(pane.spec.sessionId) ?? ownerSession(store.config.sessions, pane.cwd, pane.spec.sessionId);
-    return ownerSession(store.config.sessions, pane.cwd, pane.spec.sessionId);
+    const { sessions } = store.config;
+    // In a session's folder (the usual case), or outside every session's folder: then in another
+    // worktree of a session's repository it is that session's (`cd ..\app-fix`), else an "other" terminal.
+    if (ownerSession(sessions, pane.cwd, null)) return ownerSession(sessions, pane.cwd, pane.spec.sessionId);
+    const repo = this.repoOf(pane);
+    return (repo?.linked && ownerSession(sessions, repo.main, null)) || ownerSession(sessions, pane.cwd, pane.spec.sessionId, pane.spec.cwd);
+  }
+
+  /**
+   * The repository of a terminal outside every session's folder (null in one, or outside a
+   * repository); undefined until git has answered, which redraws the tabs and the sidebar.
+   */
+  repoOf(pane: Pane): FolderRepo | null | undefined {
+    if (pane.connection || ownerSession(store.config.sessions, pane.cwd, null)) return null;
+    return repoOfFolder(pane.cwd, () => {
+      this.refreshTabs();
+      this.events.onChange();
+    });
   }
 
   /** Colour of the session a pane is in now (tab stripe and pane header). */
   private paneColor(pane: WorkspacePane, owner = this.ownerOf(pane)): string {
-    return owner ? sessionColor(store.config.groups, owner) : pane.color;
+    return owner ? sessionColor(store.config.groups, owner) : this.leftSession(pane) ? '' : pane.color;
+  }
+
+  /** A local terminal opened from a session that has gone outside it: it goes by its folder now. */
+  private leftSession(pane: WorkspacePane): boolean {
+    return isTerminal(pane) && !!pane.spec.sessionId && !pane.connection && !this.ownerOf(pane);
   }
 
   /** A pane's name, shared by its tab and its entry in the sidebar tree. */
@@ -324,7 +354,7 @@ export class Workspace implements PaneHost, RequestHost {
     const useful = /^claude code$/i.test(title) || /^(MINGW(32|64)|MSYS|UCRT64|CLANG64)\b|^[\w.-]+@[\w.-]+:/.test(title) ? '' : title;
     // The session's own startup command is implied by its name; a different one tells terminals apart.
     const command = pane.spec.command !== owner?.command ? pane.spec.command : '';
-    return useful || command || owner?.name || pane.name || 'Terminal';
+    return useful || command || owner?.name || (this.leftSession(pane) ? baseName(pane.cwd) : pane.name) || 'Terminal';
   }
 
   /** Re-labels every tab (after sessions were renamed or moved). */
@@ -1119,7 +1149,7 @@ export class Workspace implements PaneHost, RequestHost {
       this.updateStackTab(p, tab);
       if (!isTerminal(p)) continue;
       const owner = this.ownerOf(p);
-      p.setIdentity(owner?.name ?? p.spec.name, this.paneColor(p, owner));
+      p.setIdentity(owner?.name ?? (this.leftSession(p) ? baseName(p.cwd) : p.spec.name), this.paneColor(p, owner));
     }
     const dirty = panes.some((p) => p.dirty);
     this.setStatus(el.querySelector('.tab-status') as HTMLElement, progress ? 'progress' : tab.bell ? 'bell' : tab.busy ? 'busy' : tab.unread ? 'unread' : dirty ? 'dirty' : '');

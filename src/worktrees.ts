@@ -2,6 +2,7 @@
  * Git worktrees for sessions: where a new one goes, what its branch is called, and which folder in it a
  * terminal opens in. Pure functions; worktreeDialog.ts asks and worktree.rs does the git work.
  */
+import type { RepoInfo, Worktree } from './api';
 import { baseName, pathKey } from './config';
 
 /** Characters a folder name can't have, and spaces (kept out of paths that shells see). */
@@ -50,4 +51,37 @@ export function isInside(path: string, folder: string): boolean {
   const p = pathKey(path);
   const f = pathKey(folder);
   return !!f && (p === f || p.startsWith(`${f}\\`));
+}
+
+/** The worktree `path` is in: the innermost one, as Claude Code keeps its own inside the repository (`.claude\worktrees\x`). */
+export function worktreeOf(path: string, worktrees: Worktree[]): Worktree | null {
+  let best: Worktree | null = null;
+  for (const w of worktrees) if (!w.prunable && isInside(path, w.path) && (!best || pathKey(w.path).length > pathKey(best.path).length)) best = w;
+  return best;
+}
+
+/**
+ * What a Files pane of worktree `w` compares with: a linked worktree with where it left the
+ * repository's main branch (everything done in it, committed or not), else with its last commit.
+ * Without a main branch, the main worktree's branch stands in.
+ */
+export function worktreeBase(w: Worktree, info: Pick<RepoInfo, 'mainBranch' | 'worktrees'>): { base: string; baseLabel: string } {
+  const branch = info.mainBranch ?? info.worktrees.find((x) => x.main)?.branch;
+  return !w.main && branch && branch !== w.branch ? { base: `merge-base:${branch}`, baseLabel: branch } : { base: 'HEAD', baseLabel: '' };
+}
+
+/** Where a folder is, for the sidebar: the same folder in the main worktree, and the branch of its own worktree. */
+export interface FolderRepo {
+  /** The folder at the same place in the repository's main worktree. */
+  main: string;
+  branch: string | null;
+  /** In a linked worktree, not the main one. */
+  linked: boolean;
+}
+
+export function folderRepo(info: RepoInfo): FolderRepo | null {
+  const main = info.worktrees.find((w) => w.main);
+  if (!main) return null;
+  const here = worktreeOf(info.top, info.worktrees);
+  return { main: folderInWorktree(main.path, info.prefix), branch: info.branch, linked: !!here && !here.main };
 }

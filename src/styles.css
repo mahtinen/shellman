@@ -3346,8 +3346,10 @@ select.input {
 
 .fp-foot {
   display: flex;
+  /* A long branch name gets a line of its own; what it is compared with and the counts go below. */
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 2px 6px;
   min-height: 26px;
   padding: 3px 10px;
   border-top: 1px solid var(--border);
@@ -3356,10 +3358,29 @@ select.input {
 }
 
 .fp-branch {
+  flex: 0 1 auto;
+  max-width: 100%;
+  font-family: var(--font-mono);
+}
+
+.fp-base {
+  max-width: 100%;
+}
+
+.fp-branch > span:first-child,
+.fp-base > span:first-child {
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
-  font-family: var(--font-mono);
+}
+
+.fp-worktrees {
+  flex: none;
+  margin-left: 4px;
+  padding: 0 5px;
+  border-radius: 8px;
+  background: var(--surface2);
+  font-family: var(--font-ui);
+  font-size: 10.5px;
 }
 
 .fp-splitter {
@@ -3849,7 +3870,8 @@ select.input {
   background: transparent;
 }
 
-.fp-base {
+.fp-base,
+.fp-pick {
   display: inline-flex;
   align-items: center;
   gap: 2px;
@@ -3864,7 +3886,8 @@ select.input {
   cursor: pointer;
 }
 
-.fp-base:hover {
+.fp-base:hover,
+.fp-pick:hover {
   background: var(--surface2);
   color: var(--text);
 }
@@ -3874,7 +3897,8 @@ select.input {
   color: var(--text);
 }
 
-.fp-base svg {
+.fp-base svg,
+.fp-pick svg {
   width: 10px;
   height: 10px;
 }
