@@ -110,6 +110,14 @@ async fn pty_claude_info(state: State<'_, PtyManager>, id: u32, known: String) -
     .await
 }
 
+/// The folder the Claude Code in a terminal works in now, which can be a worktree while the
+/// terminal's shell is still in the session's folder.
+#[tauri::command]
+async fn pty_claude_folder(state: State<'_, PtyManager>, id: u32, known: String) -> Result<Option<String>, String> {
+    let Some(finder) = state.claude_finder(id) else { return Ok(None) };
+    blocking(move || Ok(finder.folder(&known))).await
+}
+
 /// The newest Claude Code conversations started in a folder (or inside it), for a terminal with
 /// `shell` and `env` there.
 #[tauri::command]
@@ -636,6 +644,7 @@ pub fn run() {
             pty_has_children,
             pty_claude_session,
             pty_claude_info,
+            pty_claude_folder,
             claude_installed_version,
             claude_recent,
             list_shells,

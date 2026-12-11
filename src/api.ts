@@ -182,6 +182,18 @@ export interface SearchMatch {
   text: string;
 }
 
+/** The repository a folder is in, as `worktree_info` gives it. */
+export interface RepoInfo {
+  /** The top of the worktree the folder is in. */
+  top: string;
+  /** The folder within it (`api/`). */
+  prefix: string;
+  branch: string | null;
+  /** What origin/HEAD points at, else main or master. */
+  mainBranch: string | null;
+  worktrees: Worktree[];
+}
+
 export interface Worktree {
   path: string;
   branch: string | null;
@@ -234,6 +246,8 @@ export const api = {
   claudeSession: (id: number, known: string) => invoke<string | null>('pty_claude_session', { id, known }),
   /** The Claude Code in the terminal: its conversation, version and status ("idle" while it waits for you). */
   claudeInfo: (id: number, known: string) => invoke<ClaudeInfo | null>('pty_claude_info', { id, known }),
+  /** The folder the Claude Code in a terminal works in now (a worktree it moved into); null in WSL. */
+  claudeFolder: (id: number, known: string) => invoke<string | null>('pty_claude_folder', { id, known }),
   /** The Claude Code version a new terminal would start; null when it isn't installed. */
   claudeInstalledVersion: () => invoke<string | null>('claude_installed_version'),
   /** The newest Claude Code conversations started in `cwd` (or inside it), from Windows' Claude or, for a WSL shell, WSL's. */
@@ -303,8 +317,7 @@ export const api = {
   gitFileAt: (root: string, path: string, base: string) => invoke<FileContent | null>('git_file_at', { root, path, base }),
   /** Recent commits and other branches, for "Compare with"; null outside a repository. */
   /** The repository a folder is in and its worktrees; null outside a repository. */
-  worktreeInfo: (folder: string) =>
-    invoke<{ top: string; prefix: string; branch: string | null; worktrees: Worktree[] } | null>('worktree_info', { folder }),
+  worktreeInfo: (folder: string) => invoke<RepoInfo | null>('worktree_info', { folder }),
   /** A new worktree at `path` on a new `branch` from `from`; `copy` lists ignored files to copy in. */
   worktreeAdd: (folder: string, path: string, branch: string, from: string, copy: string) =>
     invoke<{ path: string; branch: string; base: string; copied: number }>('worktree_add', { folder, path, branch, from, copy }),

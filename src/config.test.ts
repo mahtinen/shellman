@@ -317,6 +317,12 @@ describe('helpers', () => {
     expect(ownerSession(sessions, 'C:\\Temp', 'web')).toBeUndefined();
   });
 
+  it('ownerSession keeps a terminal of a session without a folder', () => {
+    const { sessions } = normalizeConfig({ sessions: [{ id: 'tool', cwd: '', command: 'htop' }, { id: 'home', cwd: 'C:\\Users\\me' }] });
+    expect(ownerSession(sessions, 'C:\\Temp', 'tool')?.id).toBe('tool');
+    expect(ownerSession(sessions, 'C:\\Users\\me\\x', 'tool')?.id).toBe('home');
+  });
+
   it('ownerSession follows the current directory', () => {
     const { sessions } = normalizeConfig({
       sessions: [
@@ -332,7 +338,9 @@ describe('helpers', () => {
     expect(owner('C:\\Projects\\api\\src\\lib')).toBe('api'); // a subfolder stays with its session
     expect(owner('C:\\Projects\\web\\ui\\components', 'api')).toBe('web-ui'); // the deepest session wins
     expect(owner('C:\\Projects\\apis')).toBeUndefined(); // not a subfolder, just a similar name
-    expect(owner('C:\\', 'api')).toBe('api'); // outside every session: stays where it was opened
+    expect(owner('C:\\', 'api')).toBeUndefined(); // went outside every session: an "other" terminal
+    expect(ownerSession(sessions, 'C:\\Users\\me', 'api', 'C:\\Users\\me')?.id).toBe('api'); // still where it started (the session's folder was missing)
+    expect(ownerSession(sessions, 'C:\\Temp', 'api', 'C:\\Users\\me')).toBeUndefined(); // and then moved on
     expect(owner('C:\\')).toBeUndefined();
     expect(owner('C:\\Projects\\web', 'web-2')).toBe('web-2'); // same folder twice: opened-from wins
     expect(owner('C:\\Projects\\web')).toBe('web');

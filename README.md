@@ -127,7 +127,11 @@ Shellman runs at a time: starting it again brings the open window to the front.
   session) gives the terminal a folder and branch of its own (`claude/<name>`, in `<repository>.worktrees` next to
   the repository), started from the branch you choose. It runs the session's startup command there and stays under
   its session in the sidebar, with its branch; Show files in it compares with where the worktree started, so it
-  shows exactly that terminal's work, committed or not. Worktrees… in the session's menu lists the repository's
+  shows exactly that terminal's work, committed or not. Show files also follows a terminal into another worktree:
+  one its shell went to with `cd`, or one the Claude Code in it works in (`claude -w`, which keeps its worktrees in
+  `.claude\worktrees`). A terminal that goes into a worktree next to a session's repository is listed under that
+  session, with its branch. In a Files pane, click the branch at the bottom to switch to another worktree of the
+  repository (it says how many there are). Worktrees… in the session's menu lists the repository's
   worktrees, to open a terminal or the files in one or remove it; removing says first what would be lost
   (uncommitted changes, commits that are only on its branch) and can delete the branch too. Settings → Worktrees
   sets the folder, the branch prefix and the ignored files to copy into new worktrees (like `.env.local`), or turns

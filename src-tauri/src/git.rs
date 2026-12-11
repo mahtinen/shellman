@@ -679,14 +679,8 @@ pub fn compare_targets(folder: &Path) -> Result<Option<CompareTargets>, String> 
         return Ok(None);
     }
     let branch = g.ok(&["symbolic-ref", "--short", "-q", "HEAD"], QUICK).ok().map(|b| b.trim().to_string()).filter(|b| !b.is_empty());
-    let exists = |name: &str| g.run(&["rev-parse", "--verify", "--quiet", &format!("{name}^{{commit}}")], QUICK).is_ok_and(|o| o.status.success());
     let mut branches: Vec<String> = Vec::new();
-    // The main branch: what origin/HEAD points at (local if there is one), else main or master.
-    let origin_head = g.ok(&["symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD"], QUICK).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-    let main = origin_head
-        .map(|o| o.strip_prefix("origin/").filter(|l| exists(l)).map_or(o.clone(), str::to_string))
-        .or_else(|| ["main", "master"].into_iter().find(|b| exists(b)).map(str::to_string));
-    branches.extend(main);
+    branches.extend(main_branch(&g));
     let recent = g.ok(&["for-each-ref", "--sort=-committerdate", "--count=12", "--format=%(refname:short)", "refs/heads"], QUICK).unwrap_or_default();
     for b in recent.lines().map(str::trim).filter(|b| !b.is_empty()) {
         if !branches.iter().any(|x| x == b) {
@@ -696,6 +690,15 @@ pub fn compare_targets(folder: &Path) -> Result<Option<CompareTargets>, String> 
     branches.retain(|b| Some(b) != branch.as_ref() && !b.starts_with('-'));
     let commits = g.ok(&["log", "-n", "20", "-z", "--format=%H%x00%s%x00%an%x00%ct"], QUICK).map(|o| parse_log(&o)).unwrap_or_default();
     Ok(Some(CompareTargets { branch, branches, commits }))
+}
+
+/// The repository's main branch: what origin/HEAD points at (local if there is one), else main or master.
+pub(crate) fn main_branch(g: &Git) -> Option<String> {
+    let exists = |name: &str| g.run(&["rev-parse", "--verify", "--quiet", &format!("{name}^{{commit}}")], QUICK).is_ok_and(|o| o.status.success());
+    let origin_head = g.ok(&["symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD"], QUICK).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    origin_head
+        .map(|o| o.strip_prefix("origin/").filter(|l| exists(l)).map_or(o.clone(), str::to_string))
+        .or_else(|| ["main", "master"].into_iter().find(|b| exists(b)).map(str::to_string))
 }
 
 /// Every file git knows in the folder, tracked or new and not ignored; None outside a repository.

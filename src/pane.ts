@@ -245,6 +245,13 @@ export class Pane implements WorkspacePane {
     return api.claudeInfo(this.ptyId, claudeId).catch(() => null);
   }
 
+  /** The folder the Claude Code running here works in now, which can be a worktree the shell isn't in. */
+  async claudeFolder(): Promise<string | null> {
+    const { claudeId } = this.spec;
+    if (!claudeId || this.ptyId === null || this.state !== 'running') return null;
+    return api.claudeFolder(this.ptyId, claudeId).catch(() => null);
+  }
+
   /** True when the shell has started a program that is still running, or a connection is open. */
   async hasRunningProgram(): Promise<boolean> {
     if (this.ptyId === null || this.state !== 'running') return false;

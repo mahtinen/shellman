@@ -375,9 +375,11 @@ export function wslWindowsPath(linux: string, home: string): string {
 /**
  * The saved session a local terminal belongs to: the one whose directory contains the terminal's
  * current directory (the deepest one; the session it was opened from wins a tie). Outside every
- * session directory it stays with the session it was opened from. Remote sessions never own one.
+ * session directory it is no session's (an "other" terminal), unless it is still where it started
+ * (`startedIn`, e.g. the default folder when the session's was missing) or its session has no
+ * folder: then it stays with the session it was opened from. Remote sessions never own one.
  */
-export function ownerSession(sessions: SavedSession[], cwd: string, openedFrom: string | null): SavedSession | undefined {
+export function ownerSession(sessions: SavedSession[], cwd: string, openedFrom: string | null, startedIn?: string): SavedSession | undefined {
   const dir = pathKey(cwd);
   let best: SavedSession | undefined;
   let bestLen = -1;
@@ -390,7 +392,9 @@ export function ownerSession(sessions: SavedSession[], cwd: string, openedFrom: 
       bestLen = k.length;
     }
   }
-  return best ?? (openedFrom ? local.find((s) => s.id === openedFrom) : undefined);
+  if (best || !openedFrom) return best;
+  const from = local.find((s) => s.id === openedFrom);
+  return from && (!pathKey(from.cwd) || (startedIn !== undefined && pathKey(startedIn) === dir)) ? from : undefined;
 }
 
 /** Parses "KEY=value" lines; blank lines and lines starting with # are ignored. */

@@ -38,6 +38,7 @@ import { ProjectSearch } from './filesSearch';
 import { paneHeader, type PaneEvents, type WorkspacePane } from './panes';
 import type { FilesRef, SnapshotLeaf } from './snapshot';
 import { store } from './store';
+import { folderInWorktree, worktreeBase, worktreeOf } from './worktrees';
 import { Highlighter, langFor } from './syntax';
 import type { Settings } from './types';
 
@@ -154,6 +155,9 @@ export class FilesPane implements WorkspacePane {
   private base: string;
   private baseLabel: string;
   private changes: GitChanges | null = null;
+  /** How many worktrees the repository has (shown when there are others), and when that was asked. */
+  private worktreeCount = 0;
+  private worktreesAt = 0;
   /** Not a git repository (or git isn't installed): no Changes view. */
   private noGit = false;
   private gitError: string | null = null;
@@ -464,6 +468,14 @@ export class FilesPane implements WorkspacePane {
       this.changes = await api.gitChanges(this.root, this.base);
       this.noGit = !this.changes;
       this.gitError = null;
+      // Worktrees made elsewhere don't touch this folder: asked again now and then, not on every refresh.
+      if (this.changes && Date.now() - this.worktreesAt > 60_000) {
+        this.worktreesAt = Date.now();
+        void api
+          .worktreeInfo(this.root)
+          .then((info) => this.setWorktreeCount(info?.worktrees.filter((w) => !w.prunable).length ?? 0))
+          .catch(() => undefined);
+      }
     } catch (e) {
       // The branch or commit compared with is gone: back to the last commit.
       if (this.base !== 'HEAD') {
@@ -907,7 +919,17 @@ export class FilesPane implements WorkspacePane {
     const short = this.base === 'HEAD' ? 'last commit' : this.base.startsWith('merge-base:') ? this.baseLabel : `from ${this.baseLabel.split(' ')[0]}`;
     setChildren(
       this.footEl,
-      h('span', { class: 'fp-branch', title: 'The current branch' }, c.branch ?? 'detached HEAD'),
+      h(
+        'button',
+        {
+          class: 'fp-pick fp-branch',
+          title: 'The current branch. Click to see the files of another worktree of the repository.',
+          onclick: (e: MouseEvent) => void this.worktreeMenu(e.currentTarget as HTMLElement),
+        },
+        h('span', {}, c.branch ?? 'detached HEAD'),
+        this.worktreeCount > 1 ? h('span', { class: 'fp-worktrees' }, `${this.worktreeCount} worktrees`) : null,
+        h('span', { html: icons.chevronDown }),
+      ),
       h(
         'button',
         {
@@ -915,7 +937,7 @@ export class FilesPane implements WorkspacePane {
           title: `Changes ${this.baseText}${c.base ? ` (${c.base.slice(0, 10)})` : ''}. Click to compare with a branch or an earlier commit.`,
           onclick: (e: MouseEvent) => void this.compareMenu(e.currentTarget as HTMLElement),
         },
-        `vs ${short}`,
+        h('span', {}, `vs ${short}`),
         h('span', { html: icons.chevronDown }),
       ),
       h('span', { class: 'spacer' }),
@@ -961,6 +983,33 @@ export class FilesPane implements WorkspacePane {
         ? { label: 'From a commit on', icon: 'diff', submenu: t.commits.slice(0, MAX_COMMITS).map(commit) }
         : { label: 'From a commit on', icon: 'diff', disabled: true },
     ];
+    const r = anchor.getBoundingClientRect();
+    showMenu(r.left, r.top, entries);
+  }
+
+  private setWorktreeCount(n: number): void {
+    if (n === this.worktreeCount || this.disposed) return;
+    this.worktreeCount = n;
+    this.renderFoot();
+  }
+
+  /** The repository's worktrees (Claude Code's in `.claude\worktrees` too): pick one to show its files here instead. */
+  private async worktreeMenu(anchor: HTMLElement): Promise<void> {
+    const info = await api.worktreeInfo(this.root).catch((e) => (toast(String(e), 'error'), null));
+    if (!info) return;
+    const here = worktreeOf(this.root, info.worktrees);
+    this.setWorktreeCount(info.worktrees.filter((w) => !w.prunable).length);
+    const entries: MenuEntry[] = info.worktrees.map((w) => ({
+      label: w.branch ?? `(${w.head.slice(0, 7)})`,
+      icon: w === here ? 'check' : undefined,
+      shortcut: w.prunable ? 'folder gone' : baseName(w.path),
+      disabled: w.prunable,
+      action:
+        w === here
+          ? undefined
+          : () => this.host.onSwitchFiles(this, { root: folderInWorktree(w.path, info.prefix), path: '', view: this.view, mode: this.mode, ...worktreeBase(w, info) }),
+    }));
+    if (info.worktrees.length < 2) entries.push('separator', { label: 'No other worktrees', disabled: true });
     const r = anchor.getBoundingClientRect();
     showMenu(r.left, r.top, entries);
   }
