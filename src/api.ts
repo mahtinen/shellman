@@ -1,5 +1,6 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
 import type { RecentConversation } from './claude';
+import type { ImportResult, NewSyncKey, SyncListing, SyncSettings, SyncStatus } from './claudeSync';
 import type { ConnectionRequest } from './connection';
 import type { WorkspaceSnapshot } from './snapshot';
 import type { Config, ShellProfile, SystemInfo } from './types';
@@ -347,4 +348,26 @@ export const api = {
   opPath: (custom: string) => invoke<string | null>('op_path', { custom }),
   /** The 1Password accounts op knows on this computer. */
   opAccounts: (custom: string) => invoke<{ url: string; email: string; account_uuid: string }[]>('op_accounts', { custom }),
+  /** Claude conversation sync: the settings, whenever they change. */
+  claudeSyncConfigure: (settings: SyncSettings) => invoke<void>('claude_sync_configure', { settings }),
+  /** The conversations of the open Claude terminals, whenever they change. */
+  claudeSyncTrack: (ids: string[]) => invoke<void>('claude_sync_track', { ids }),
+  claudeSyncStatus: () => invoke<SyncStatus>('claude_sync_status'),
+  /** Mirrors now, asking 1Password again if it refused before. */
+  claudeSyncRetry: () => invoke<void>('claude_sync_retry'),
+  /** What the other computers mirrored. */
+  claudeSyncList: () => invoke<SyncListing>('claude_sync_list'),
+  claudeSyncImport: (request: { id: string; folder: string; targetCwd: string; asCopy: boolean }) => invoke<ImportResult>('claude_sync_import', { request }),
+  /** Takes a conversation out of the sync folder (or lets it be mirrored again). */
+  claudeSyncSetRemoved: (id: string, removed: boolean) => invoke<void>('claude_sync_set_removed', { id, removed }),
+  /** A new key, kept in Shellman's settings folder (`local`) or saved in 1Password. `replace`: the folder's key is replaced. */
+  claudeSyncNewKey: (folder: string, source: 'local' | '1password', replace: boolean, opPath: string, opAccount: string) =>
+    invoke<NewSyncKey>('claude_sync_new_key', { folder, source, replace, opPath, opAccount }),
+  /** An existing key: pasted (`text`) or in 1Password (`keyRef`). Returns its fingerprint. */
+  claudeSyncUseKey: (folder: string, key: { text: string } | { keyRef: string }, opPath: string, opAccount: string) =>
+    invoke<string>('claude_sync_use_key', { folder, text: 'text' in key ? key.text : null, keyRef: 'keyRef' in key ? key.keyRef : null, opPath, opAccount }),
+  /** The key kept in Shellman's settings folder, to set up another computer. */
+  claudeSyncKeyText: () => invoke<string>('claude_sync_key_text'),
+  claudeSyncRemoveKey: () => invoke<void>('claude_sync_remove_key'),
+  computerName: () => invoke<string>('computer_name'),
 };

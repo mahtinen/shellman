@@ -1,5 +1,6 @@
 ﻿mod autostart;
 mod claude;
+mod claudesync;
 mod collection;
 mod config;
 mod connect;
@@ -7,12 +8,14 @@ mod files;
 mod git;
 mod http;
 mod notes;
+mod op;
 mod proc;
 mod pty;
 mod shell;
 mod worktree;
 mod xshell;
 
+use claudesync::ClaudeSync;
 use http::HttpManager;
 use pty::{PtyManager, SpawnRequest};
 use serde::Serialize;
@@ -341,16 +344,112 @@ async fn git_hunks(root: String, path: String, old_path: Option<String>, base: S
     blocking(move || git::hunks(std::path::Path::new(&root), &path, old_path.as_deref(), &base)).await
 }
 
+/// The Claude conversation sync settings, whenever they change.
+#[tauri::command]
+fn claude_sync_configure(state: State<'_, Arc<ClaudeSync>>, settings: claudesync::Settings) {
+    state.configure(settings);
+}
+
+/// The conversations of the open Claude terminals, whenever they change.
+#[tauri::command]
+fn claude_sync_track(state: State<'_, Arc<ClaudeSync>>, ids: Vec<String>) {
+    state.track(ids);
+}
+
+#[tauri::command]
+fn claude_sync_status(state: State<'_, Arc<ClaudeSync>>) -> claudesync::Status {
+    state.status()
+}
+
+#[tauri::command]
+fn claude_sync_retry(state: State<'_, Arc<ClaudeSync>>) {
+    state.retry();
+}
+
+/// What the other computers mirrored. Reads (and may download) files in the sync folder.
+#[tauri::command]
+async fn claude_sync_list(state: State<'_, Arc<ClaudeSync>>) -> Result<claudesync::import::Listing, String> {
+    let sync = state.inner().clone();
+    blocking(move || sync.list()).await
+}
+
+#[tauri::command]
+async fn claude_sync_import(state: State<'_, Arc<ClaudeSync>>, request: claudesync::import::ImportRequest) -> Result<claudesync::import::Imported, String> {
+    let sync = state.inner().clone();
+    blocking(move || sync.import(&request)).await
+}
+
+#[tauri::command]
+async fn claude_sync_set_removed(state: State<'_, Arc<ClaudeSync>>, id: String, removed: bool) -> Result<(), String> {
+    let sync = state.inner().clone();
+    blocking(move || sync.set_removed(&id, removed)).await
+}
+
+/// A new sync key: kept in Shellman's settings folder (`local`) or saved in 1Password.
+#[tauri::command]
+async fn claude_sync_new_key(
+    state: State<'_, Arc<ClaudeSync>>,
+    folder: String,
+    source: String,
+    replace: bool,
+    op_path: String,
+    op_account: String,
+) -> Result<claudesync::NewKey, String> {
+    let sync = state.inner().clone();
+    blocking(move || match source.as_str() {
+        "local" => sync.new_local_key(std::path::Path::new(&folder), replace),
+        "1password" => sync.new_op_key(std::path::Path::new(&folder), replace, &op_path, &op_account),
+        _ => Err("Unknown key source".into()),
+    })
+    .await
+}
+
+/// An existing sync key: pasted (`text`, kept in Shellman's settings folder) or a 1Password reference.
+#[tauri::command]
+async fn claude_sync_use_key(
+    state: State<'_, Arc<ClaudeSync>>,
+    folder: String,
+    text: Option<String>,
+    key_ref: Option<String>,
+    op_path: String,
+    op_account: String,
+) -> Result<String, String> {
+    let sync = state.inner().clone();
+    blocking(move || match (text, key_ref) {
+        (Some(text), None) => sync.use_local_key(std::path::Path::new(&folder), &text),
+        (None, Some(r)) => sync.use_op_key(std::path::Path::new(&folder), &r, &op_path, &op_account),
+        _ => Err("Give the key or its 1Password reference".into()),
+    })
+    .await
+}
+
+/// The key kept in Shellman's settings folder, to set up another computer.
+#[tauri::command]
+async fn claude_sync_key_text(state: State<'_, Arc<ClaudeSync>>) -> Result<String, String> {
+    state.local_key_text()
+}
+
+#[tauri::command]
+async fn claude_sync_remove_key(state: State<'_, Arc<ClaudeSync>>) -> Result<(), String> {
+    state.remove_key()
+}
+
+/// This computer's name, the default name of its subfolder in the sync folder.
+#[tauri::command]
+fn computer_name() -> String {
+    std::env::var("COMPUTERNAME").unwrap_or_default()
+}
+
 /// Where the 1Password CLI is (`custom` from Settings, else found), or null when it isn't installed.
 #[tauri::command]
 async fn op_path(custom: String) -> Option<String> {
-    http::op_client(&custom).ok().map(|p| p.to_string_lossy().into_owned())
+    op::op_client(&custom).ok().map(|p| p.to_string_lossy().into_owned())
 }
 
 /// The 1Password accounts on this computer, to choose the one requests use.
 #[tauri::command]
-async fn op_accounts(custom: String) -> Result<Vec<http::OpAccount>, String> {
-    blocking(move || Ok(http::op_accounts(&custom))).await
+async fn op_accounts(custom: String) -> Result<Vec<op::OpAccount>, String> {
+    blocking(move || Ok(op::op_accounts(&custom))).await
 }
 
 /// A JSON file the user picked to import (a Postman collection or environment export).
@@ -625,6 +724,7 @@ pub fn run() {
         .manage(Arc::new(HttpManager::default()))
         .manage(collection::Watches::default())
         .setup(|app| {
+            app.manage(ClaudeSync::start(config_dir(app.handle())?));
             // Started with Windows: open minimized, after the window-state plugin has restored the
             // window. It waits on the taskbar; starting Shellman again brings it up.
             if std::env::args().any(|a| a == autostart::MINIMIZED_ARG) {
@@ -707,6 +807,18 @@ pub fn run() {
             read_json_file,
             op_path,
             op_accounts,
+            claude_sync_configure,
+            claude_sync_track,
+            claude_sync_status,
+            claude_sync_retry,
+            claude_sync_list,
+            claude_sync_import,
+            claude_sync_set_removed,
+            claude_sync_new_key,
+            claude_sync_use_key,
+            claude_sync_key_text,
+            claude_sync_remove_key,
+            computer_name,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Shellman");
@@ -714,6 +826,8 @@ pub fn run() {
     app.run(|handle, event| {
         if let RunEvent::Exit = event {
             handle.state::<PtyManager>().kill_all();
+            // Claude has written its last lines now that its terminal is gone.
+            handle.state::<Arc<ClaudeSync>>().exit_pass();
             handle.state::<Arc<HttpManager>>().shutdown();
         }
     });

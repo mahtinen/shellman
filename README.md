@@ -122,6 +122,25 @@ Shellman runs at a time: starting it again brings the open window to the front.
   conversations started in its folder (or in a worktree or subfolder inside it), by the titles Claude gave them.
   Pick one to continue it in a new tab, which then keeps it like any other; one already open is just shown. WSL
   sessions list the conversations of the Claude Code inside WSL.
+- **Continue a conversation on another computer.** Settings → Claude sync takes a folder that your computers
+  all see: OneDrive, Dropbox, Google Drive, Syncthing, a network share or a USB stick. Shellman only reads and
+  writes files there. Each computer then copies the conversations of its Claude terminals there, into a subfolder
+  of its own, about once a minute and when a terminal closes. On another computer, **Import Claude conversation…**
+  (in the menu next to + and in quick open) lists them by title, computer, branch and folder. Choose one and the
+  folder to continue it in, and it opens in a new tab. A conversation that is newer on the other computer
+  replaces the copy here; one that changed on both comes in as a copy next to it. Only the conversation moves:
+  push and pull the code as usual (the import says which branch it was on). Right-click a Claude terminal →
+  Remove from sync folder takes one out again.
+  - The files in the sync folder are encrypted (AES-256-GCM) with a key of yours, so the sync service sees no
+    prompts, paths or output.
+  - Make the key on the first computer, then use the same key on the others. **New key in 1Password** saves it
+    in 1Password; other computers enter its `op://` reference, and Shellman reads it with `op` once per start.
+    **New key on this computer** keeps it unencrypted in Shellman's settings folder (`claude-sync.key`); Shellman
+    shows it once you make it, and Copy key copies it again later. Enter it on the other computers.
+  - The plain key file is enough for what it protects: the copies in the sync folder. Claude keeps the same
+    conversations as plain files on each computer, so anyone who can read your Shellman settings can read them
+    anyway. Don't use the key for anything else.
+  - Not synced yet: conversations of Claude inside WSL, and of sessions with their own `CLAUDE_CONFIG_DIR`.
 - **Git worktrees, one per Claude.** Several Claudes can work in one repository without changing each other's
   files: right-click a session → Open in new worktree (or tick "Open each terminal in a new git worktree" for the
   session) gives the terminal a folder and branch of its own (`claude/<name>`, in `<repository>.worktrees` next to

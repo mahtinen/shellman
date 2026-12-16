@@ -188,7 +188,19 @@ export interface Settings {
   opPath: string;
   /** The 1Password account (sign-in address) when there are several; '' = 1Password's default. */
   opAccount: string;
+  /** Claude conversation sync: a folder every computer can see (OneDrive, Syncthing, a share); '' = off. */
+  claudeSyncFolder: string;
+  /** This computer's subfolder in it; '' = the computer's name. */
+  claudeSyncMachine: string;
+  /** Where the sync key is kept: 1Password, or a file in Shellman's settings folder. */
+  claudeSyncKeySource: ClaudeSyncKeySource;
+  /** With 1Password: the op:// reference to the key. A reference, not a secret. */
+  claudeSyncKeyRef: string;
+  /** The key's fingerprint, shown in place of the key. Not secret. */
+  claudeSyncKeyId: string;
 }
+
+export type ClaudeSyncKeySource = 'none' | '1password' | 'local';
 
 export interface Config {
   version: 1;

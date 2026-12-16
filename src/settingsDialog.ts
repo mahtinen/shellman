@@ -1,5 +1,6 @@
 import { api } from './api';
 import { bundledChangelog, releaseDate, releaseNotes, type Release } from './changelog';
+import { claudeSyncSettings } from './claudeSyncDialog';
 import { DEFAULT_FONT, defaultSettings, guessShellKind, uid } from './config';
 import { dialog, toast } from './dialogs';
 import { h } from './dom';
@@ -68,7 +69,7 @@ export function whatsNewDialog(releases: Release[]): void {
   });
 }
 
-export type SettingsTab = 'Appearance' | 'Terminal' | 'Shells' | 'Connections' | 'Requests' | 'Worktrees' | 'Updates' | 'About';
+export type SettingsTab = 'Appearance' | 'Terminal' | 'Shells' | 'Connections' | 'Requests' | 'Worktrees' | 'Claude sync' | 'Updates' | 'About';
 
 /** The tab shown last, so Settings opens where you were. */
 let lastTab: SettingsTab = 'Appearance';
@@ -153,6 +154,7 @@ export function openSettings(tab?: SettingsTab): void {
   });
   const worktreePrefix = h('input', { class: 'input mono', value: s.worktreeBranchPrefix, placeholder: 'none', spellcheck: false });
   const worktreeCopy = h('input', { class: 'input mono', value: s.worktreeCopy, placeholder: 'e.g. .env.local, appsettings.Development.json', spellcheck: false });
+  const claudeSync = claudeSyncSettings();
   const sshPath = h('input', { class: 'input mono', value: s.sshPath, placeholder: 'Windows OpenSSH (System32\\OpenSSH\\ssh.exe)', spellcheck: false });
 
   // Requests
@@ -377,6 +379,7 @@ export function openSettings(tab?: SettingsTab): void {
           field('Copy into new worktrees', worktreeCopy, 'Files git ignores that a worktree needs, like .env.local (globs, separated by commas).'),
         ),
       ),
+      section('Claude sync', ...claudeSync.el),
       section(
         'Updates',
         field('New versions', updates, 'Updates come from GitHub Releases and are signed; only signed installers are accepted.'),
@@ -415,7 +418,10 @@ export function openSettings(tab?: SettingsTab): void {
         onClick: () => {
           const d = defaultSettings();
           store.update((c) => {
-            c.settings = { ...d, customShells: c.settings.customShells, sidebarVisible: c.settings.sidebarVisible, sidebarWidth: c.settings.sidebarWidth, otherTerminalsCollapsed: c.settings.otherTerminalsCollapsed, lastVersion: c.settings.lastVersion };
+            const { claudeSyncFolder, claudeSyncMachine, claudeSyncKeySource, claudeSyncKeyRef, claudeSyncKeyId } = c.settings;
+            // The sync key stays where it is kept (1Password or the key file), so its settings stay too.
+            const sync = { claudeSyncFolder, claudeSyncMachine, claudeSyncKeySource, claudeSyncKeyRef, claudeSyncKeyId };
+            c.settings = { ...d, ...sync, customShells: c.settings.customShells, sidebarVisible: c.settings.sidebarVisible, sidebarWidth: c.settings.sidebarWidth, otherTerminalsCollapsed: c.settings.otherTerminalsCollapsed, lastVersion: c.settings.lastVersion };
           });
         },
       },
@@ -468,6 +474,7 @@ export function openSettings(tab?: SettingsTab): void {
             opPath: opPath.value.trim().replace(/^"(.*)"$/, '$1'),
             opAccount: opAccount.value,
             customShells: custom.filter((x) => x.path.trim()).map((x) => ({ ...x, name: x.name.trim() || x.path })),
+            ...claudeSync.values(),
           };
           store.update((c) => Object.assign(c.settings, next));
           if (startupWas !== null && startupOn() !== startupWas) {
