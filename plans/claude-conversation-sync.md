@@ -8,14 +8,20 @@ Pick up a Claude Code conversation that was started on another computer, one con
 Nothing is synced as a whole and nothing is overwritten silently.
 
 - Every Shellman mirrors the conversations of its own Claude terminals into a sync folder about once a
-  minute. The folder is any folder both computers can see; OneDrive is the expected one.
+  minute. The folder is **any folder both computers can see**: OneDrive, Dropbox, Google Drive,
+  Syncthing, a network share, a USB stick. Shellman only reads and writes ordinary files there and
+  never talks to the sync service itself.
 - Each computer writes only to its own subfolder (`<sync folder>\<machine name>\`).
 - On another computer, **Import Claude conversation…** lists what the other computers have mirrored.
   Importing one copies it into this computer's Claude Code data and opens a terminal that resumes it.
   From then on this computer mirrors it too, in the same way.
-- Files in the sync folder are **encrypted by Shellman** (AES-256-GCM) before they get there. The key
-  lives in 1Password and is read with `op read` once per app session, and it is only kept in memory.
-  OneDrive (and anyone who can read the tenant) only ever sees ciphertext.
+- Files in the sync folder are **encrypted by Shellman** (AES-256-GCM) before they get there. The sync
+  service, and anyone who can read the account it uses, only ever sees ciphertext.
+- The user chooses where the key lives (see "The key" below):
+  - **1Password:** Shellman generates the key, saves it in 1Password and reads it with `op read` once
+    per app session. Nothing secret is stored on the computer.
+  - **Manual:** Shellman generates the key and shows it **once**. The user saves it wherever they like
+    and pastes it into Shellman on the other computers. After that, Settings never shows it again.
 
 Not in scope: syncing code (the branch still has to be pushed and pulled), syncing Claude's memory or
 settings, merging two copies that both changed, automatic deletion.
@@ -52,7 +58,12 @@ Do these on two machines. Each answer decides a detail below.
 5. **Import as a copy.** To keep both copies when they have diverged, either rewrite every `sessionId`
    in the imported file to a new UUID, or import it under its own id in a temporary place and use
    `claude --resume <id> --fork-session`. Find out which one works.
-6. **Organisation policy.** Check whether storing encrypted work data in the work OneDrive is allowed.
+6. **Organisation policy.** If the sync folder belongs to a work account (such as a work OneDrive),
+   check whether storing encrypted work data there is allowed.
+7. **Sync tools.** Watch how two or three tools treat the folder: OneDrive "files on demand"
+   placeholders (does reading one download it, and how long does that take?), Syncthing's
+   `.sync-conflict-…` files, Dropbox's "conflicted copy" files, and the temporary names they use while
+   downloading.
 
 ## Design
 
@@ -62,34 +73,95 @@ New settings. Defaults keep the feature off, and old config files keep loading (
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `claudeSyncFolder` | `''` | The sync folder. Empty means off. |
-| `claudeSyncKeyRef` | `''` | `op://vault/item/field` reference to the key. This is a reference, not a secret. |
+| `claudeSyncFolder` | `''` | The sync folder, on any sync service. Empty means off. |
+| `claudeSyncKeySource` | `'none'` | `'none'`, `'1password'` or `'manual'`. |
+| `claudeSyncKeyRef` | `''` | With `'1password'`: the `op://vault/item/field` reference to the key. A reference, not a secret. |
+| `claudeSyncKeyId` | `''` | Fingerprint of the key in use (see below), so Settings can show which key is set without showing it. Not secret. |
 | `claudeSyncMachine` | `''` | Subfolder name. Empty means `%COMPUTERNAME%`. |
+
+The key itself is **never** in `config.json`. With `'manual'`, it is in Windows Credential Manager
+(see "The key").
 
 - Add the settings to `normalizeConfig`, with tests in `config.test.ts` (an old file without the
   fields, and bad values).
 - `op.exe` and the 1Password account come from the existing `opPath` / `opAccount` settings.
-- UI: a "Claude conversation sync" group in Settings with a folder picker, the key reference, a
-  **Create key in 1Password** button, the machine name, and one plain sentence explaining that
-  transcripts contain command output and are stored encrypted in that folder.
+- UI: a "Claude conversation sync" group in Settings with a folder picker, the machine name, the key
+  controls described under "The key", and one plain sentence explaining that transcripts contain
+  command output and are stored encrypted in that folder.
 - Validation: the key reference must start with `op://` and must not start with `-`. The machine name
   must be a valid single folder name.
 
 ### The key (Rust, `src-tauri/src/claudesync/key.rs`)
 
-- **Create:** 32 random bytes from the OS RNG, base64-encoded, saved with
-  `op item create --category password ...`. Pass the value through a template on stdin, never as a
-  command-line argument, because arguments are visible to other processes. Then store the resulting
-  `op://` reference in the setting.
-- **Read:** `op read --account <opAccount> <ref>` through `http::op_client` (move `op_client` and
-  `explain_op_error` into a small shared `op.rs`). Validate the account as `http.rs` already does.
-  Hold the key in a `Mutex<Option<Zeroizing<[u8; 32]>>>` in Tauri state, and never write it to disk
-  or to logs.
-- **Key check:** `<sync folder>\shellman-sync.json` holds `{ "version": 1, "keyCheck": "<base64>" }`,
-  where `keyCheck` is a fixed text encrypted with the key. A wrong key then gives a clear error instead
-  of a pile of files that won't decrypt. The first machine creates this file.
-- **Unavailable key** (1Password locked, prompt cancelled, `op` missing): mirroring pauses, the status
-  bar shows "Conversation sync paused", and clicking it retries. Never fall back to plain text.
+**The key, as text.** 32 random bytes from the OS RNG, written as
+`shellman-sync-1:` + base64url, with a short checksum at the end so a typo is caught when the key is
+pasted. In memory it is always held as a `Mutex<Option<Zeroizing<[u8; 32]>>>` in Tauri state. It is
+never written to `config.json`, never logged, and never sent to the frontend after it has been shown
+once.
+
+**Key id (fingerprint).** The first 8 bytes of `SHA-256("shellman-sync-key-id" || key)`, shown as
+`ABCD-1234-EF56-7890`. Settings shows it so the user can see that both computers use the same key
+without the key being shown. It is not secret.
+
+**Settings → key, first computer.** Two buttons:
+
+- **Generate and store in 1Password**
+  - Generate the key and save it with `op item create --category password ...`. Pass the value through
+    a template on stdin, never as a command-line argument, because arguments are visible to other
+    processes.
+  - Store the resulting `op://` reference in `claudeSyncKeyRef`, and set `claudeSyncKeySource` to
+    `'1password'`.
+- **Generate and show once**
+  - Generate the key and show it in a dialog with a **Copy** button. The dialog says plainly: "Save
+    this key somewhere safe (a password manager, for example). Shellman will not show it again, and
+    without it the synced conversations can't be read."
+  - The dialog's OK stays disabled until the user ticks "I have saved the key".
+  - Then save the key in Windows Credential Manager and set `claudeSyncKeySource` to `'manual'`.
+
+**Settings → key, other computers.** Two ways in:
+
+- **Use a key from 1Password**: enter or paste an `op://` reference.
+- **Enter key**: paste the key text. Shellman checks its format and checksum and the sync folder's key
+  check (below) before saving, so a wrong key is refused right away.
+
+**Once a key is set**, Settings shows only "Key set · ABCD-1234-EF56-7890" (plus "from 1Password" or
+"stored on this computer") and two buttons:
+
+- **Replace key**: asks first, because conversations already mirrored with the old key can't be read
+  with the new one.
+- **Remove key**: deletes the stored key and turns mirroring off.
+
+There is no "show key" button. With the manual source, the key can't be recovered from Shellman.
+
+**Where each source keeps the key between app starts**
+
+- **1Password:** nowhere on the computer. `op read --account <opAccount> <ref>` runs once per app
+  session, the first time sync needs it. It goes through `http::op_client`; move `op_client` and
+  `explain_op_error` into a small shared `op.rs`. Validate the account as `http.rs` already does.
+- **Manual:** Windows Credential Manager, as a generic credential named `Shellman/claude-sync`, for the
+  current user. Use `CredWriteW` / `CredReadW` / `CredDeleteW`, which needs the `windows-sys` feature
+  `Win32_Security_Credentials`. Windows protects it with the user's login. The user can see and delete
+  it under Control Panel → Credential Manager. It is read once at app start.
+
+**Rule change needed.** `CLAUDE.md` says "Shellman never stores passwords or private keys". The manual
+source stores a secret, even though it's in the OS credential store rather than Shellman's own files.
+Update that rule in the same pull request to allow exactly this one thing: "…except the conversation
+sync key when the user chooses to keep it in Windows Credential Manager". The 1Password source is the
+recommended option and stores nothing.
+
+**Key check.** `<sync folder>\shellman-sync.json` holds
+`{ "version": 1, "keyId": "ABCD-1234-EF56-7890", "keyCheck": "<base64>" }`, where `keyCheck` is a fixed
+text encrypted with the key.
+
+- A wrong key then gives a clear error ("This folder uses key ABCD-…, this computer has key 9F3C-…")
+  instead of a pile of files that won't decrypt.
+- The first machine creates the file. If it already exists, the key the user sets must match it.
+
+**Unavailable key** (1Password locked, prompt cancelled, `op` missing, credential deleted):
+
+- Mirroring pauses and the status bar shows "Conversation sync paused". Clicking it retries, or opens
+  Settings when the key is gone.
+- Never fall back to plain text.
 
 ### File format (`src-tauri/src/claudesync/crypt.rs`)
 
@@ -106,8 +178,8 @@ crate) with a fresh random nonce for every write. The associated data is
 `"shellman-claude-sync/1|<machine>|<id>|meta|data"`, so a file renamed or moved to another
 machine's folder or id fails to decrypt instead of being imported under the wrong name.
 
-New crates: `aes-gcm`, `zeroize`, `zip` (deflate only), `getrandom` (if `aes-gcm`'s `OsRng` is not
-enough). Keep the default features off where possible.
+New crates: `aes-gcm`, `zeroize`, `zip` (deflate only), `sha2` (key id), `getrandom` (if `aes-gcm`'s
+`OsRng` is not enough). New `windows-sys` feature: `Win32_Security_Credentials`. Keep the default features off where possible.
 
 ### Mirroring (`src-tauri/src/claudesync/mirror.rs`)
 
@@ -123,13 +195,29 @@ enough). Keep the default features off where possible.
   wasn't running are then caught up on the next start.
 - `gitRemote`, `branch` and `commit` come from `git.rs`, with a quick timeout. If the folder isn't a
   repo, they are left empty.
-- Handle OneDrive: a target file can be locked briefly while it syncs, so retry on the next tick and
-  don't report an error. A source file that doesn't exist yet is skipped quietly.
+- **Works with any sync tool.** Each computer only writes to its own subfolder, so two computers never
+  write the same file and the sync tool has nothing to merge.
+  - A target file can be locked for a moment while the tool uploads it. Retry on the next tick without
+    reporting an error.
+  - Writes use temp-then-rename. The temporary name is `~<name>.tmp`, which most tools skip or sync
+    harmlessly.
+  - A source file that doesn't exist yet is skipped quietly.
+- **No service-specific code.** There is no OneDrive, Dropbox or other API. The folder can also be a
+  network share or a removable drive. If it's missing (drive not plugged in, share offline), mirroring
+  waits and the status bar says so.
 
 ### Listing and import (`src-tauri/src/claudesync/import.rs`)
 
 - `claude_sync_list()`: decrypt every `*.meta.shmc` in the other machines' folders. Group them by
-  conversation id and keep the newest copy per id. For each, report how it compares with this computer:
+  conversation id and keep the newest copy per id.
+  - Read only names that match `<uuid>.meta.shmc` / `<uuid>.shmc` exactly. That ignores sync tools'
+    conflict copies (`… (conflicted copy) …`, `.sync-conflict-…`), their temporary files and our own
+    `~….tmp`.
+  - A file that won't decrypt (still downloading, damaged, or written with another key) is left out
+    of the list and counted in a quiet "n files could not be read" note.
+  - Files that are only placeholders (OneDrive "files on demand" and similar) are downloaded when
+    read. Read meta files with a timeout so one slow file doesn't block the list.
+  - For each conversation, report how it compares with this computer:
   - `new`: not on this computer.
   - `ahead`: the local copy is an earlier version of the remote one (prefix or uuid check, see Phase 0.4).
   - `same` / `behind`: hidden, because there is nothing to import.
@@ -168,17 +256,29 @@ enough). Keep the default features off where possible.
   key, a moved file (associated data) and a damaged file all fail; prefix/uuid comparison for
   new / ahead / same / behind / diverged; import refuses `diverged` without `asCopy`; mirroring skips
   unchanged files; temp-then-rename leaves no partial files.
+- Rust unit tests for the key: text format round trip; a typo fails the checksum; the key id is
+  stable; the key check accepts the right key and refuses another one with both ids in the message;
+  conflict-copy and temporary file names are ignored by the listing.
+- Credential Manager: an integration test (like the real ConPTY tests) that writes, reads and deletes
+  a credential under a test-only name.
 - `config.test.ts`: new settings defaults and bad values. `claudeSync.test.ts`: grouping and matching.
-- e2e (`e2e/run.mjs`): a temporary `SHELLMAN_CONFIG_DIR`, `CLAUDE_CONFIG_DIR` and sync folder, and a
-  fake `op` set through the `opPath` setting (a small `.cmd` that prints a fixed test key). Two
-  "machines" are simulated by two machine names over the same sync folder. Steps: mirror a hand-made
-  `.jsonl`, list it as the other machine, import it, and check that the file landed in the right
-  project folder and a terminal opened with `--resume <id>`. No real 1Password and no real OneDrive.
+- e2e (`e2e/run.mjs`): a temporary `SHELLMAN_CONFIG_DIR`, `CLAUDE_CONFIG_DIR` and a plain temporary
+  folder as the sync folder. Two "machines" are simulated by two machine names over the same folder.
+  - **Manual key:** generate it, check that the dialog shows it once and that Settings afterwards only
+    shows the key id. Then, as the second machine, paste it, and check that a wrong key is refused.
+  - **1Password key:** a fake `op` set through the `opPath` setting (a small `.cmd` that prints a fixed
+    test key).
+  - **Both:** mirror a hand-made `.jsonl`, list it as the other machine, import it, and check that the
+    file landed in the right project folder and a terminal opened with `--resume <id>`.
+  - No real 1Password and no real sync service. Use a test-only credential name, so e2e never touches
+    the real `Shellman/claude-sync` credential.
 
 ## Docs
 
-- `README.md`: a feature section (what syncs, where, the encryption, the 1Password key) and setup
-  steps.
+- `README.md`: a feature section covering what syncs, that any sync folder works, the encryption, the
+  two key options (and that a manual key can't be recovered from Shellman), and setup steps for the
+  first and the second computer.
+- `CLAUDE.md`: the rule change for the manual key (see "The key").
 - `docs/index.html`: a feature card plus a FAQ entry ("Can I continue a Claude conversation on another
   computer?") and its JSON-LD copy.
 - Use only made-up names in examples and screenshots (`C:\Projects\…`, `example.com`, machine
@@ -188,7 +288,8 @@ enough). Keep the default features off where possible.
 
 1. Phase 0 checks, and record the answers in this file.
 2. `claudesync` module: encoding, crypto, bundle, compare. Pure functions with tests first.
-3. Key creation and reading via `op`, plus the key check file.
+3. Key: text format, key id, key check file, Credential Manager store, and creation and reading via
+   `op`.
 4. Mirror thread, state file and the `claude_sync_track` command.
 5. List and import commands.
 6. Settings UI, import dialog, status indicator, pane menu item.
@@ -201,5 +302,7 @@ enough). Keep the default features off where possible.
   a list of recent ones in this folder)? v1 says no.
 - Should old mirrored copies be cleaned up automatically (for example, after 90 days)? v1 says no, only
   the manual "Remove from sync folder".
+- Should a key also be accepted from a file or an environment variable (for people who keep secrets in
+  another password manager's CLI)? v1 says no: 1Password or paste.
 - Should Claude's per-project memory (`projects\<dir>\memory\`) be offered as a separate, explicit
   import? Not in v1.
