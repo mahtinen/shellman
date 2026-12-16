@@ -4,7 +4,9 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { api } from './api';
 import { bundledChangelog, releasesSince, type Release } from './changelog';
-import { compareVersions, timeAgo, type RecentConversation } from './claude';
+import { compareVersions, isTrackableClaude, timeAgo, type RecentConversation } from './claude';
+import { syncOn, syncSettings, trackedIds, type SyncStatus } from './claudeSync';
+import { importClaudeConversation } from './claudeSyncDialog';
 import { collections } from './collections';
 import { baseName, deleteGroup, groupColor, groupPath, newGroup, ownerSession, pathKey, sessionColor, uid } from './config';
 import { connectionCommand, connectionKindName, connectionLabel, connectionTarget, newSshConnection, parseQuickConnect } from './connection';
@@ -67,6 +69,12 @@ class App {
   private readonly statusRight = h('div', { class: 'status-right' });
   private readonly updateBtn = h('button', { class: 'update-btn', hidden: true });
   private readonly claudeBtn = h('button', { class: 'update-btn ready', hidden: true });
+  /** Shown while Claude conversation sync is paused (a key or the folder needs attention). */
+  private readonly syncBtn = h('button', { class: 'status-shell status-sync', hidden: true });
+  private syncStatus: SyncStatus | null = null;
+  /** What the backend was last told, so it is told only about changes. */
+  private syncSent = '';
+  private syncTracked = '';
   /** A newer Claude Code than some Claude terminals run (checked now and then). */
   private claudeUpdate: { version: string; behind: number } | null = null;
   private claudeCheckedAt = 0;
@@ -92,6 +100,7 @@ class App {
       onTerminalsInfo: () => {
         this.sidebar?.refreshTerminals();
         this.scheduleWorkspaceSave();
+        this.trackSync();
       },
     });
 
@@ -220,6 +229,8 @@ class App {
     window.addEventListener('focus', () => {
       if (Date.now() - this.claudeCheckedAt > 60_000) void this.checkClaude();
     });
+    this.syncBtn.addEventListener('click', (e) => this.syncMenu(e));
+    window.setInterval(() => void this.refreshSync(), 20_000);
     window.addEventListener('shellman:restart-to-update', () => void this.restartToUpdate());
     this.tabsEl.addEventListener('wheel', (e) => {
       if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
@@ -231,7 +242,7 @@ class App {
       if (e.target === tabbar || (e.target as HTMLElement).classList.contains('tabbar-fill')) this.newTerminal('tab');
     });
 
-    const main = h('main', { class: 'main' }, tabbar, this.areaEl, h('footer', { class: 'statusbar' }, this.statusLeft, this.statusRight));
+    const main = h('main', { class: 'main' }, tabbar, this.areaEl, h('footer', { class: 'statusbar' }, this.statusLeft, this.syncBtn, this.statusRight));
     this.appEl.replaceChildren(this.sidebar.el, resizer, main);
   }
 
@@ -246,6 +257,7 @@ class App {
       this.workspace.applySettings();
     }
     collections.sync(store.config.groups);
+    this.configureSync();
     this.workspace.refreshTabs();
     this.sidebar.render();
     this.renderWelcome();
@@ -253,6 +265,7 @@ class App {
 
   private onWorkspaceChange(): void {
     this.scheduleWorkspaceSave();
+    this.trackSync();
     const empty = this.workspace.tabs.length === 0;
     this.welcomeEl.hidden = !empty;
     this.sidebar.render();
@@ -861,6 +874,92 @@ class App {
     this.workspace.open(spec, 'tab', pane?.id);
   }
 
+  // ---- Claude conversation sync -------------------------------------------
+
+  private configureSync(): void {
+    const settings = syncSettings(store.settings);
+    const key = JSON.stringify(settings);
+    if (key === this.syncSent) return;
+    this.syncSent = key;
+    void api.claudeSyncConfigure(settings).then(() => window.setTimeout(() => void this.refreshSync(), 2000));
+  }
+
+  /** Tells the backend which conversations the open Claude terminals have, to mirror them. */
+  private trackSync(): void {
+    const specs = [...this.workspace.panes.values()].filter(isTerminal).filter((p) => !p.connection).map((p) => p.spec);
+    const ids = trackedIds(specs);
+    const key = ids.join();
+    if (key === this.syncTracked) return;
+    this.syncTracked = key;
+    void api.claudeSyncTrack(ids);
+  }
+
+  private async refreshSync(): Promise<void> {
+    const st = syncOn(store.settings) ? await api.claudeSyncStatus().catch(() => null) : null;
+    this.syncStatus = st;
+    this.syncBtn.hidden = st?.state !== 'attention';
+    if (st?.state === 'attention') {
+      this.syncBtn.textContent = 'Conversation sync paused';
+      this.syncBtn.title = st.message;
+    }
+  }
+
+  private syncMenu(e: MouseEvent): void {
+    const st = this.syncStatus;
+    if (!st) return;
+    toast(st.message, 'error', 10000);
+    const retry: MenuEntry = {
+      label: 'Try again',
+      icon: 'refresh',
+      action: () => void api.claudeSyncRetry().then(() => window.setTimeout(() => void this.refreshSync(), 3000)),
+    };
+    const settings: MenuEntry = { label: 'Claude sync settings…', icon: 'gear', action: () => openSettings('Claude sync') };
+    showMenu(e.clientX, e.clientY - 4, st.needsKey ? [settings, retry] : [retry, settings]);
+  }
+
+  private importClaude(): void {
+    const terminals = () => [...this.workspace.panes.values()].filter(isTerminal).filter((p) => !p.connection);
+    void importClaudeConversation({
+      openCwds: () => terminals().map((p) => p.cwd),
+      isOpen: (id) => terminals().some((p) => p.spec.claudeId === id),
+      resume: (id, cwd) => this.resumeImported(id, cwd),
+      openSettings: () => openSettings('Claude sync'),
+    });
+  }
+
+  /** A tab that resumes an imported conversation: with the saved Claude session of that folder, if there is one. */
+  private resumeImported(id: string, cwd: string): void {
+    const session = store.config.sessions.find((s) => !s.connection && pathKey(s.cwd) === pathKey(cwd) && isTrackableClaude(s.command));
+    const spec = session ? this.sessionSpec(session) : { ...this.defaultSpec('', cwd), command: 'claude' };
+    spec.cwd = cwd;
+    spec.claudeId = id;
+    spec.claudeStarted = true;
+    this.workspace.open(spec, 'tab', this.workspace.activePane()?.id);
+  }
+
+  /** "Remove from sync folder" (or undo it) for a Claude terminal's conversation. */
+  private syncEntries(pane: Pane): MenuEntry[] {
+    const id = pane.spec.claudeId;
+    if (!id || !pane.spec.claudeStarted || pane.connection || !syncOn(store.settings)) return [];
+    const removed = this.syncStatus?.removed.includes(id) ?? false;
+    return [
+      removed
+        ? { label: 'Mirror to sync folder again', icon: 'refresh', action: () => void this.setSyncRemoved(id, false) }
+        : { label: 'Remove from sync folder', icon: 'trash', action: () => void this.setSyncRemoved(id, true) },
+    ];
+  }
+
+  private async setSyncRemoved(id: string, removed: boolean): Promise<void> {
+    if (removed && !(await confirmDialog('Remove from sync folder?', "This computer's copy of the conversation is deleted from the sync folder and isn't mirrored again. It stays on this computer.", 'Remove', true))) return;
+    try {
+      await api.claudeSyncSetRemoved(id, removed);
+      await this.refreshSync();
+      toast(removed ? 'Removed from the sync folder' : 'Mirrored to the sync folder again');
+    } catch (e) {
+      toast(String(e), 'error');
+    }
+  }
+
   // ---- worktrees --------------------------------------------------------
 
   /** Asks for a name, makes a worktree of the session's repository, and opens the session there. */
@@ -1097,6 +1196,7 @@ class App {
       { label: 'Open text file as note…', icon: 'file', action: () => void this.openNoteFile() },
       'separator',
       { label: 'Restart Claude terminals', icon: 'refresh', action: () => void this.restartClaudeTerminals() },
+      { label: 'Import Claude conversation…', icon: 'list', action: () => this.importClaude() },
       'separator',
       { label: 'Settings', icon: 'gear', shortcut: shortcutFor('settings'), action: () => openSettings() },
       { label: 'Keyboard shortcuts', icon: 'keyboard', action: () => openShortcuts() },
@@ -1128,6 +1228,7 @@ class App {
     items.push({ label: 'Open text file as note…', icon: 'file', run: (placement) => void this.openNoteFile(placement) });
     items.push({ label: 'New connection…', icon: 'globe', detail: 'SSH or Telnet', run: () => this.newConnection() });
     items.push({ label: 'Import sessions…', icon: 'globe', detail: 'SSH and Telnet sessions from XShell', run: () => importSessions() });
+    items.push({ label: 'Import Claude conversation…', icon: 'list', detail: 'Continue a conversation from another computer', keywords: ['sync'], run: () => this.importClaude() });
     showPalette(items, 'Open a saved session, or type user@host to connect…', (q) => {
       const c = parseQuickConnect(q);
       if (!c) return [];
@@ -1291,6 +1392,7 @@ class App {
       { label: 'Save as session…', icon: 'save', shortcut: shortcutFor('saveSession'), action: () => this.saveAsSession(pane) },
       ...localOnly([{ label: 'Show files', icon: 'files', shortcut: shortcutFor('showFiles'), action: () => void this.showFiles(pane) }]),
       ...this.worktreeEntries(pane),
+      ...this.syncEntries(pane),
       conn
         ? { label: `Copy ${connectionKindName(conn.kind)} command`, icon: 'copy', action: () => void this.copyConnectionCommand(conn) }
         : { label: 'Open folder in Explorer', icon: 'openExternal', action: () => void api.openDir(pane.cwd).catch((err) => toast(String(err), 'error')) },
@@ -1531,6 +1633,7 @@ class App {
       { label: 'Switch shell', icon: 'terminal', submenu: this.changeShellEntries(pane) },
       { label: 'Show files', icon: 'files', action: () => void this.showFiles(pane) },
       ...this.worktreeEntries(pane),
+      ...this.syncEntries(pane),
       moveToTab,
       moveInto,
       'separator',

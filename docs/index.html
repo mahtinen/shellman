@@ -56,8 +56,9 @@
     "mainEntity": [
       { "@type": "Question", "name": "How is Shellman different from Windows Terminal?", "acceptedAnswer": { "@type": "Answer", "text": "Windows Terminal opens shells; Shellman opens the places you work. A saved session is a folder and the command you run there, or an SSH or Telnet host, and the sidebar lists the terminals open in each one. On top of that come git worktrees for Claude Code, a read-only view of the changes and API requests. Coming from XShell or MobaXterm? Your SSH hosts sit next to your folders, and XShell sessions can be imported." } },
       { "@type": "Question", "name": "Is Shellman free?", "acceptedAnswer": { "@type": "Answer", "text": "Yes. It is free and open source under the MIT license, with no account and no telemetry. On its own it only checks GitHub for updates, and you can turn that off." } },
-      { "@type": "Question", "name": "Does Shellman store my passwords or keys?", "acceptedAnswer": { "@type": "Answer", "text": "No. ssh asks for passwords in the terminal, and private keys stay in your key files, the Windows ssh-agent or 1Password. For a key you pick from an agent, Shellman keeps only its public half. API secrets stay in .env.local, which git ignores, or in 1Password, and reach curl through its environment, never a command line. Your sessions are saved on your own machine, in %APPDATA%\\app.shellman.desktop." } },
+      { "@type": "Question", "name": "Does Shellman store my passwords or keys?", "acceptedAnswer": { "@type": "Answer", "text": "No. ssh asks for passwords in the terminal, and private keys stay in your key files, the Windows ssh-agent or 1Password. For a key you pick from an agent, Shellman keeps only its public half. API secrets stay in .env.local, which git ignores, or in 1Password, and reach curl through its environment, never a command line. Your sessions are saved on your own machine, in %APPDATA%\\app.shellman.desktop. The one key Shellman can keep is the key for Claude conversation sync, if you choose to keep it in its settings folder rather than in 1Password. It only protects the copies in your sync folder." } },
       { "@type": "Question", "name": "Do I need Claude Code?", "acceptedAnswer": { "@type": "Answer", "text": "No. Shellman works with any shell or command. Claude Code gets a few extras: its own conversation in every terminal, a list of earlier conversations to resume, git worktrees, notifications, Shift+Enter for new lines and pasting screenshots." } },
+      { "@type": "Question", "name": "Can I continue a Claude conversation on another computer?", "acceptedAnswer": { "@type": "Answer", "text": "Yes. Choose a folder all your computers see in Settings → Claude sync: OneDrive, Dropbox, Syncthing, a network share. Each computer copies the conversations of its Claude terminals there, encrypted with a key of yours, and Import Claude conversation… on another computer opens one in a new tab. Keep the key in 1Password, or in Shellman's settings folder. The code itself still moves with git." } },
       { "@type": "Question", "name": "What do I need to run it?", "acceptedAnswer": { "@type": "Answer", "text": "Windows 10 or 11, 64-bit, with the WebView2 runtime. Windows 11 has it, and most Windows 10 PCs get it with Edge. It installs per user, without admin rights. SSH uses Windows' own OpenSSH client; the Files pane and worktrees use git; Telnet needs the optional Telnet Client feature." } },
       { "@type": "Question", "name": "How do updates work?", "acceptedAnswer": { "@type": "Answer", "text": "New versions download in the background and install the next time you start Shellman. Only updates signed with the project's key are accepted. In Settings you can switch to notifications only or turn checks off, and Settings → About lists what changed." } },
       { "@type": "Question", "name": "Why does Windows SmartScreen warn about the installer?", "acceptedAnswer": { "@type": "Answer", "text": "The installer is not signed with a paid code-signing certificate yet, so SmartScreen asks you to confirm. Choose More info, then Run anyway. The source code and the build workflow are on GitHub." } }
@@ -140,6 +141,7 @@
             <ul class="ticks">
               <li>Every Claude tab keeps its own conversation and gets it back after a restart.</li>
               <li>Right-click a session to pick up an earlier conversation by its title, in Windows or WSL.</li>
+              <li>Continue a conversation on another computer, through a folder they all see (OneDrive, Syncthing, a share), encrypted.</li>
               <li>The tab lights up when Claude finishes or needs you, and the taskbar flashes if Shellman is in the background.</li>
               <li>Show files follows Claude into the worktree it works in, Claude Code's own <code>claude -w</code> worktrees too, and the Files pane switches between worktrees.</li>
               <li>Removing a worktree tells you first what would be lost.</li>
@@ -269,11 +271,15 @@
         </details>
         <details>
           <summary>Does Shellman store my passwords or keys?</summary>
-          <p>No. ssh asks for passwords in the terminal, and private keys stay in your key files, the Windows ssh-agent or 1Password. For a key you pick from an agent, Shellman keeps only its public half. API secrets stay in <code>.env.local</code>, which git ignores, or in 1Password, and reach curl through its environment, never a command line. Your sessions are saved on your own machine, in <code>%APPDATA%\app.shellman.desktop</code>.</p>
+          <p>No. ssh asks for passwords in the terminal, and private keys stay in your key files, the Windows ssh-agent or 1Password. For a key you pick from an agent, Shellman keeps only its public half. API secrets stay in <code>.env.local</code>, which git ignores, or in 1Password, and reach curl through its environment, never a command line. Your sessions are saved on your own machine, in <code>%APPDATA%\app.shellman.desktop</code>. The one key Shellman can keep is the key for Claude conversation sync, if you choose to keep it in its settings folder rather than in 1Password. It only protects the copies in your sync folder.</p>
         </details>
         <details>
           <summary>Do I need Claude Code?</summary>
           <p>No. Shellman works with any shell or command. Claude Code gets a few extras: its own conversation in every terminal, a list of earlier conversations to resume, git worktrees, notifications, Shift+Enter for new lines and pasting screenshots.</p>
+        </details>
+        <details>
+          <summary>Can I continue a Claude conversation on another computer?</summary>
+          <p>Yes. Choose a folder all your computers see in Settings → Claude sync: OneDrive, Dropbox, Syncthing, a network share. Each computer copies the conversations of its Claude terminals there, encrypted with a key of yours, and <em>Import Claude conversation…</em> on another computer opens one in a new tab. Keep the key in 1Password, or in Shellman's settings folder. The code itself still moves with git.</p>
         </details>
         <details>
           <summary>What do I need to run it?</summary>

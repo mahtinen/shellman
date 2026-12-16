@@ -653,54 +653,6 @@ pub fn curl_client(custom: &str) -> Result<PathBuf, String> {
     crate::shell::find_on_path("curl.exe").ok_or_else(|| "curl.exe not found. It comes with Windows 10 (1803) and later.".into())
 }
 
-/// 1Password's CLI: `custom`, otherwise PATH, otherwise where WinGet links it.
-pub fn op_client(custom: &str) -> Result<PathBuf, String> {
-    let custom = custom.trim();
-    if !custom.is_empty() {
-        let p = PathBuf::from(custom);
-        return if p.is_file() { Ok(p) } else { Err(format!("1Password CLI not found: {custom} (Settings → Requests)")) };
-    }
-    let winget = std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join(r"Microsoft\WinGet\Links\op.exe"));
-    crate::shell::find_on_path("op.exe").or(winget.filter(|p| p.is_file())).ok_or_else(|| {
-        "A variable refers to 1Password (op://), but the 1Password CLI isn't installed. Install it \
-         (winget install AgileBits.1Password.CLI) and turn on Settings → Developer → \
-         \"Integrate with 1Password CLI\" in the 1Password app."
-            .into()
-    })
-}
-
-/// A 1Password account signed in on this computer (`op account list`).
-#[derive(Serialize, Deserialize, Debug, PartialEq)]
-pub struct OpAccount {
-    #[serde(default)]
-    pub url: String,
-    #[serde(default)]
-    pub email: String,
-    #[serde(default)]
-    pub account_uuid: String,
-}
-
-/// The 1Password accounts op knows (none when op is missing or fails).
-pub fn op_accounts(custom: &str) -> Vec<OpAccount> {
-    let Ok(op) = op_client(custom) else { return Vec::new() };
-    let mut cmd = Command::new(op);
-    cmd.args(["account", "list", "--format", "json"]);
-    match crate::proc::output_within(cmd, Duration::from_secs(20)) {
-        Ok(Some(out)) if out.status.success() => serde_json::from_slice(&out.stdout).unwrap_or_default(),
-        _ => Vec::new(),
-    }
-}
-
-/// op's error made actionable: with several accounts it can't ask which one without a terminal.
-pub fn explain_op_error(message: &str) -> String {
-    let lower = message.to_lowercase();
-    if lower.contains("account") && (lower.contains("multiple") || lower.contains("--account") || lower.contains("op_account")) {
-        format!("{message}\n\nThere are several 1Password accounts on this computer: choose the one to use in Settings → Requests → 1Password account.")
-    } else {
-        message.to_string()
-    }
-}
-
 /// curl's version (major, minor), remembered per program.
 fn curl_version(curl: &Path) -> Option<(u32, u32)> {
     use std::sync::OnceLock;
@@ -803,16 +755,10 @@ impl HttpManager {
         let config = build_config(req, &out, jar.as_deref())?;
         let uses_op = req.secrets.iter().any(|s| is_op_ref(&s.value));
         let mut cmd = if uses_op {
-            let mut cmd = Command::new(op_client(&req.op_path)?);
+            let mut cmd = Command::new(crate::op::op_client(&req.op_path)?);
             cmd.arg("run");
             // With several accounts op would ask which one, and there is no terminal to ask in.
-            let account = req.op_account.trim();
-            if !account.is_empty() {
-                if account.starts_with('-') || account.chars().any(|c| c.is_whitespace() || c.is_control()) {
-                    return Err(format!("Invalid 1Password account: {account}"));
-                }
-                cmd.args(["--account", account]);
-            }
+            cmd.args(crate::op::account_args(&req.op_account)?);
             cmd.arg("--").arg(&curl);
             cmd
         } else {
@@ -871,7 +817,7 @@ impl HttpManager {
         let stderr = mask(&String::from_utf8_lossy(&output.stderr), req);
         let mut result = parse_output(&String::from_utf8_lossy(&output.stdout), &stderr, output.status.code(), req, &out)?;
         if uses_op {
-            result.error = result.error.map(|e| explain_op_error(&e));
+            result.error = result.error.map(|e| crate::op::explain_op_error(&e));
         }
         let mut log = stderr;
         if log.len() > MAX_LOG {
@@ -992,15 +938,6 @@ mod tests {
         assert_eq!(op_ref("token op://x"), None);
         assert_eq!(op_ref("op:/"), None);
         assert_eq!(op_ref("ä"), None);
-    }
-
-    #[test]
-    fn explains_op_account_errors() {
-        let e = explain_op_error("[ERROR] multiple accounts found; use the --account flag or set the OP_ACCOUNT environment variable");
-        assert!(e.contains("Settings → Requests → 1Password account"));
-        assert_eq!(explain_op_error("[ERROR] could not find item"), "[ERROR] could not find item");
-        let accounts: Vec<OpAccount> = serde_json::from_str(r#"[{"url":"example.1password.com","email":"me@example.com","user_uuid":"U1","account_uuid":"A1"}]"#).unwrap();
-        assert_eq!(accounts[0], OpAccount { url: "example.1password.com".into(), email: "me@example.com".into(), account_uuid: "A1".into() });
     }
 
     #[test]

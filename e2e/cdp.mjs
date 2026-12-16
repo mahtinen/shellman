@@ -25,13 +25,16 @@ export async function portFree(timeout = 15000) {
   throw new Error('debug port still in use');
 }
 
-export async function launch(args = []) {
+/** `extraEnv` replaces variables of the same name in any case (Windows has `Path`, not `PATH`). */
+export async function launch(args = [], extraEnv = {}) {
   await portFree();
   // Launch with an environment like Explorer's: drop variables that only
   // exist because this harness runs inside a Claude Code tool shell.
+  const replaced = new Set(Object.keys(extraEnv).map((k) => k.toUpperCase()));
   const env = Object.fromEntries(
-    Object.entries(process.env).filter(([k]) => !/^(NO_COLOR|GIT_TERMINAL_PROMPT|CLAUDECODE|CLAUDE_)/i.test(k)),
+    Object.entries(process.env).filter(([k]) => !/^(NO_COLOR|GIT_TERMINAL_PROMPT|CLAUDECODE|CLAUDE_)/i.test(k) && !replaced.has(k.toUpperCase())),
   );
+  Object.assign(env, extraEnv);
   // Own WebView2 profile, so the test never attaches to a Shellman you have open.
   const userData = path.join(os.tmpdir(), 'shellman-e2e-webview');
   const child = spawn(EXE, args, {

@@ -141,6 +141,14 @@ describe('normalizeConfig', () => {
     expect([s.requestOpenIn, s.requestTimeout, s.responseMaxMb, s.copyCurlShell, s.proxyMode, s.proxyUrl]).toEqual(['tab', 1, 500, 'powershell', 'custom', 'http://proxy.example.com:8080']);
   });
 
+  it('keeps Claude conversation sync off in settings from before it existed, and corrects bad values', () => {
+    expect(normalizeConfig({}).settings).toMatchObject({ claudeSyncFolder: '', claudeSyncMachine: '', claudeSyncKeySource: 'none', claudeSyncKeyRef: '', claudeSyncKeyId: '' });
+    const on = { claudeSyncFolder: ' D:\\Sync\\claude ', claudeSyncMachine: 'LAPTOP', claudeSyncKeySource: '1password', claudeSyncKeyRef: 'op://Private/sync/password', claudeSyncKeyId: 'ABCD-1234-EF56-7890' };
+    expect(normalizeConfig({ settings: on as never }).settings).toMatchObject({ ...on, claudeSyncFolder: 'D:\\Sync\\claude' });
+    const bad = normalizeConfig({ settings: { claudeSyncFolder: 3, claudeSyncKeySource: 'keychain', claudeSyncKeyId: null } as never }).settings;
+    expect([bad.claudeSyncFolder, bad.claudeSyncKeySource, bad.claudeSyncKeyId]).toEqual(['', 'none', '']);
+  });
+
   it('keeps group colours', () => {
     const c = normalizeConfig({ groups: [{ id: 'a', name: 'A', color: '#9ece6a' }, { id: 'b', name: 'B', color: 7 }] });
     expect(c.groups.map((g) => g.color)).toEqual(['#9ece6a', '']);

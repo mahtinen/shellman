@@ -55,6 +55,7 @@ starts from writing its session files. SSH tests only use
 | `src-tauri/src/config.rs`, `lib.rs` | Atomic config files, Tauri commands |
 | `src-tauri/src/collection.rs`, `http.rs`, `git.rs` | Linked request folders (scan, watch, checked paths), the curl runner, git for git sync |
 | `src-tauri/src/proc.rs` | Helper programs (curl, op, git): no console window, a Job object ends all they start |
+| `src-tauri/src/claudesync/`, `op.rs` | Claude conversation sync (key, encryption, mirroring, import); 1Password's `op` |
 | `src-tauri/src/files.rs`, `worktree.rs`, `xshell.rs` | Files pane (read-only), git worktrees for sessions, reading XShell's `.xsh` files |
 | `src/main.ts` | App shell: status bar, menus, dialogs wiring, shortcuts, restore |
 | `src/workspace.ts`, `pane.ts`, `layout.ts` | Tabs and splits, one terminal (xterm), pure split-tree ops |
@@ -62,6 +63,7 @@ starts from writing its session files. SSH tests only use
 | `src/requestPane.ts`, `requestActions.ts`, `variablesDialog.ts`, `varField.ts` | Request panes, their actions and menus, the variables editor, `{{variable}}` fields |
 | `src/collections.ts`, `gitSync.ts` | Linked folders as read from disk (and the variables in effect), git sync |
 | `src/filesPane.ts`, `worktreeDialog.ts`, `importDialog.ts` | Files pane, worktrees, importing sessions |
+| `src/claudeSync.ts`, `claudeSyncDialog.ts` | Claude conversation sync: pure logic (tested), and its Settings part and import dialog |
 | `src/config.ts`, `connection.ts`, `snapshot.ts`, `claude.ts` | Pure logic with unit tests |
 | `src/requestFile.ts`, `variables.ts`, `dotenv.ts`, `curl.ts`, `postman.ts`, `xshell.ts` | Pure logic with unit tests: request and environment files, variable lookup and what curl is given, `.env` files, curl commands, importers |
 | `docs/` | The shellman.app website (GitHub Pages, served from `main:/docs`) |
@@ -78,7 +80,11 @@ starts from writing its session files. SSH tests only use
   matching "copy command" in `connection.ts`.
 - **Shellman never stores passwords or private keys.** SSH runs Windows' own OpenSSH so keys, the Windows
   ssh-agent, 1Password's agent and `~/.ssh/config` work unchanged. Only a chosen agent key's public half is
-  written (to `<config dir>\ssh-keys`).
+  written (to `<config dir>\ssh-keys`). The one exception is the Claude conversation sync key, when the user
+  keeps it on the computer: `<config dir>\claude-sync.key`, unencrypted on purpose and said so where it is made.
+  It only protects the copies in the sync folder, and Claude keeps the conversations themselves as plain files, so
+  whoever can read Shellman's settings can read them anyway. Never use it for anything else (SSH, request
+  secrets), and never put it in `config.json`, a log or a command line.
 - **Config and workspace files must stay loadable.** New fields get defaults in `normalizeConfig` /
   `normalizeSnapshot` / `normalizeConnection`, old files keep working, and the config version stays 1 for
   additive changes. Cover it in `config.test.ts` / `snapshot.test.ts`.

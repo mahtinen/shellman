@@ -527,7 +527,7 @@ pub fn recent_claude(shell: &ShellProfile, cwd: &str, env: &HashMap<String, Stri
 }
 
 /// Claude Code's config folder: `CLAUDE_CONFIG_DIR` (the terminal's own, else Shellman's), or `~\.claude`.
-fn claude_config_dir(env: &HashMap<String, String>) -> Option<PathBuf> {
+pub(crate) fn claude_config_dir(env: &HashMap<String, String>) -> Option<PathBuf> {
     // Windows names are the same in any case.
     let own = env.iter().find(|(k, _)| k.eq_ignore_ascii_case("CLAUDE_CONFIG_DIR")).map(|(_, v)| v.clone());
     let custom = own.or_else(|| std::env::var("CLAUDE_CONFIG_DIR").ok());

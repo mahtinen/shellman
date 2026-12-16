@@ -30,7 +30,7 @@ const TAIL_MORE: u64 = 4 * 1024 * 1024;
 /// The first records carry the folder Claude ran in.
 const HEAD: u64 = 64 * 1024;
 /// Claude shortens longer folder names and adds a hash.
-const MAX_DIR_NAME: usize = 200;
+pub(crate) const MAX_DIR_NAME: usize = 200;
 
 /// The newest `limit` conversations started in `cwd` or a folder inside it, newest first.
 /// `cwd` is as Claude writes it: a Windows path, or a Linux one for Claude inside WSL (`linux`).
@@ -99,7 +99,7 @@ pub fn project_dir_name(cwd: &str) -> String {
     cwd.chars().flat_map(|c| if c.is_ascii_alphanumeric() { vec![c] } else { vec!['-'; c.len_utf16()] }).collect()
 }
 
-fn is_uuid(s: &str) -> bool {
+pub(crate) fn is_uuid(s: &str) -> bool {
     s.len() == 36 && s.char_indices().all(|(i, c)| if matches!(i, 8 | 13 | 18 | 23) { c == '-' } else { c.is_ascii_hexdigit() })
 }
 
@@ -130,7 +130,7 @@ fn inside(rest: String) -> Option<String> {
 /// The title of one transcript and the folder it started in (`cd` in Claude's shell changes the
 /// folder later records name). None when it has neither a title nor a prompt (opened and closed
 /// again: nothing to resume).
-fn read_transcript(path: &Path) -> Option<(String, String)> {
+pub(crate) fn read_transcript(path: &Path) -> Option<(String, String)> {
     let mut file = File::open(path).ok()?;
     let len = file.metadata().ok()?.len();
     let started = first_cwd(&read_range(&mut file, 0, HEAD.min(len))?)?;
@@ -145,7 +145,7 @@ fn read_transcript(path: &Path) -> Option<(String, String)> {
 }
 
 /// The folder the first record that names one gives.
-fn first_cwd(head: &[u8]) -> Option<String> {
+pub(crate) fn first_cwd(head: &[u8]) -> Option<String> {
     String::from_utf8_lossy(head).lines().find_map(|line| {
         let v: serde_json::Value = serde_json::from_str(line).ok()?;
         v.get("cwd")?.as_str().filter(|s| !s.is_empty()).map(str::to_string)

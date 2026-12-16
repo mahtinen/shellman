@@ -55,6 +55,11 @@ export function defaultSettings(): Settings {
     curlPath: '',
     opPath: '',
     opAccount: '',
+    claudeSyncFolder: '',
+    claudeSyncMachine: '',
+    claudeSyncKeySource: 'none',
+    claudeSyncKeyRef: '',
+    claudeSyncKeyId: '',
   };
 }
 
@@ -161,6 +166,11 @@ export function normalizeConfig(raw: unknown): Config {
     curlPath: str(s.curlPath, d.curlPath).trim(),
     opPath: str(s.opPath, d.opPath).trim(),
     opAccount: str(s.opAccount, d.opAccount).trim(),
+    claudeSyncFolder: str(s.claudeSyncFolder, d.claudeSyncFolder).trim(),
+    claudeSyncMachine: str(s.claudeSyncMachine, d.claudeSyncMachine).trim(),
+    claudeSyncKeySource: oneOf(s.claudeSyncKeySource, ['none', '1password', 'local'] as const, d.claudeSyncKeySource),
+    claudeSyncKeyRef: str(s.claudeSyncKeyRef, d.claudeSyncKeyRef).trim(),
+    claudeSyncKeyId: str(s.claudeSyncKeyId, d.claudeSyncKeyId).trim(),
   };
 
   const groups: Group[] = [];

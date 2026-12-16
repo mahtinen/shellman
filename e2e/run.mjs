@@ -41,8 +41,52 @@ const assert = (cond, msg) => {
 };
 
 const phase = process.argv[2] ?? 'main';
+
+/**
+ * Claude conversation sync runs against folders of its own: Claude's (CLAUDE_CONFIG_DIR), the sync
+ * folder, and stand-ins for claude (says how it was started) and 1Password's op (keeps the value
+ * `item create` gets, and gives it back to `read`).
+ */
+function syncSetup() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'shellman-e2e-sync-'));
+  const dirs = { root, claude: path.join(root, 'claude'), folder: path.join(root, 'sync'), work: path.join(root, 'laptop-app'), target: path.join(root, 'desktop-app'), bin: path.join(root, 'bin') };
+  for (const d of Object.values(dirs)) fs.mkdirSync(d, { recursive: true });
+  fs.writeFileSync(path.join(dirs.bin, 'claude.cmd'), '@echo fake-claude %*\r\n');
+  fs.writeFileSync(
+    path.join(dirs.bin, 'fakeop.mjs'),
+    `import fs from 'node:fs';
+const store = ${js(path.join(dirs.bin, 'op-store.txt'))};
+const args = process.argv.slice(2);
+if (args[0] === 'item' && args[1] === 'create') {
+  const t = JSON.parse(fs.readFileSync(0, 'utf8'));
+  fs.writeFileSync(store, t.fields[0].value);
+  console.log(JSON.stringify({ id: 'e2eitem1', title: t.title, vault: { id: 'e2evault', name: 'Private' }, category: 'PASSWORD' }));
+} else if (args[0] === 'read' && args.at(-1) === 'op://e2evault/e2eitem1/password' && fs.existsSync(store)) {
+  process.stdout.write(fs.readFileSync(store, 'utf8'));
+} else if (args[0] === 'account') {
+  console.log('[]');
+} else {
+  console.error('[ERROR] could not find item ' + args.join(' '));
+  process.exit(1);
+}
+`,
+  );
+  const op = path.join(dirs.bin, 'op.cmd');
+  fs.writeFileSync(op, `@"${process.execPath}" "%~dp0fakeop.mjs" %*\r\n`);
+  // The fake op through Settings, as a user would point Shellman at another op.exe. A saved Claude session
+  // in the folder conversations are imported into: terminals take PATH from Windows, not from Shellman,
+  // so the session's own PATH puts the fake claude first.
+  const config = JSON.parse(fs.readFileSync(CONFIG, 'utf8'));
+  config.settings = { ...config.settings, opPath: op };
+  const env = { PATH: `${dirs.bin};${process.env.PATH ?? process.env.Path}`, CLAUDE_CONFIG_DIR: dirs.claude };
+  config.sessions = [...(config.sessions ?? []), { id: 'e2e-sync-session', name: 'Desktop app', cwd: dirs.target, command: 'claude', env }];
+  fs.writeFileSync(CONFIG, JSON.stringify(config));
+  return { ...dirs, env: { CLAUDE_CONFIG_DIR: dirs.claude, PATH: `${dirs.bin};${process.env.PATH ?? process.env.Path}` } };
+}
+const SYNC = phase === 'sync' ? syncSetup() : null;
+
 // The "minimized" phase starts it the way Windows does at sign-in.
-const child = await launch(phase === 'minimized' ? ['--minimized'] : []);
+const child = await launch(phase === 'minimized' ? ['--minimized'] : [], SYNC?.env ?? {});
 const c = await connect();
 await c.waitFor('!!window.__shellman', 15000, 'app booted');
 await c.ev(HELPERS);
@@ -2366,6 +2410,171 @@ if (phase === 'minimized') {
   });
 }
 
+if (phase === 'sync') {
+  const nodeCrypto = await import('node:crypto');
+  const SEC = '.settings-section[data-tab="Claude sync"]';
+  const folderInput = `${SEC} label.field:nth-of-type(1) input`;
+  const machineInput = `${SEC} label.field:nth-of-type(2) input`;
+  const topDialog = `[...document.querySelectorAll('.dialog')].at(-1)`;
+  // The topmost dialog's: Settings has a Cancel too, under the key dialogs.
+  const button = (label) => `[...${topDialog}.querySelectorAll('.btn')].find((b) => b.textContent === ${js(label)})`;
+  const keyBox = `document.querySelector('${SEC} .sync-key').textContent`;
+  const readConfig = () => JSON.parse(fs.readFileSync(CONFIG, 'utf8')).settings;
+  /** Settings are written to disk a moment after they change. */
+  const savedConfig = async (check) => {
+    const end = Date.now() + 5000;
+    while (Date.now() < end) {
+      const s = (() => { try { return readConfig(); } catch { return null; } })();
+      if (s && check(s)) return s;
+      await sleep(200);
+    }
+    throw new Error(`config.json: ${JSON.stringify(readConfig())}`);
+  };
+  const keyFile = path.join(process.env.SHELLMAN_CONFIG_DIR, 'claude-sync.key');
+  const encode = (cwd) => cwd.replace(/[^a-zA-Z0-9]/g, '-');
+  const id = crypto.randomUUID();
+  let keyText = '';
+  const openSyncSettings = async () => {
+    await key('Comma', ',', 188, ['ctrl']);
+    await waitFor(`!!document.querySelector('.settings-dialog')`, 2000, 'settings');
+    await ev(`[...document.querySelectorAll('.settings-tab')].find((t) => t.textContent === 'Claude sync').click(), true`);
+    await waitFor(`!document.querySelector(${js(SEC)}).hidden`, 2000, 'Claude sync tab');
+  };
+  const typeInto = async (selector, text) => {
+    await click(selector);
+    await ev(`document.querySelector(${js(selector)}).select(), true`);
+    await type(text);
+  };
+  const saveSettings = async () => {
+    await ev(`${button('Save')}.click()`);
+    await waitFor(`!document.querySelector('.settings-dialog')`, 3000, 'settings saved');
+  };
+  /** A well-formed key that isn't the folder's. */
+  const anotherKey = () => {
+    const k = nodeCrypto.randomBytes(32);
+    const sum = nodeCrypto.createHash('sha256').update(k).digest().subarray(0, 4);
+    return `shellman-sync-1:${Buffer.concat([k, sum]).toString('base64url')}`;
+  };
+  /** Enter key… on the second computer: `text` is typed into its dialog. */
+  const enterKey = async (text) => {
+    await ev(`${button('Enter key…')}.click()`);
+    await waitFor(`${topDialog}.querySelector('input') === document.activeElement`, 2000, 'key dialog');
+    await type(text);
+    await ev(`${button('Use key')}.click()`);
+  };
+
+  await step('Claude sync: a key made on this computer is shown once, saying where it is kept', async () => {
+    await openSyncSettings();
+    assert(/New key on this computer/.test(await ev(keyBox)) && /settings folder, unencrypted/.test(await ev(keyBox)), 'key choices, and where a local key goes');
+    await typeInto(folderInput, SYNC.folder);
+    await typeInto(machineInput, 'LAPTOP');
+    await ev(`${button('New key on this computer')}.click()`);
+    await waitFor(`!!document.querySelector('.sync-key-dialog .sync-key-text')`, 5000, 'key shown');
+    keyText = await ev(`document.querySelector('.sync-key-dialog .sync-key-text').textContent`);
+    const said = await ev(`document.querySelector('.sync-key-dialog').textContent`);
+    assert(keyText.startsWith('shellman-sync-1:'), `key text: ${keyText}`);
+    const slashes = (p) => p.replace(/\//g, '\\');
+    assert(said.includes("Shellman's settings folder") && said.includes('unencrypted') && slashes(said).includes(slashes(keyFile)), `says where it is kept: ${said}`);
+    await shot(path.join(OUT, 'sync-1-new-key.png'));
+    await ev(`${button('Done')}.click()`);
+    await waitFor(`/Key set/.test(${keyBox}) && !${keyBox}.includes(${js(keyText)})`, 2000, 'Settings shows the fingerprint, not the key');
+    await saveSettings();
+    const s = await savedConfig((x) => x.claudeSyncMachine === 'LAPTOP');
+    assert(s.claudeSyncKeySource === 'local' && s.claudeSyncFolder === SYNC.folder && s.claudeSyncMachine === 'LAPTOP', `settings: ${JSON.stringify(s)}`);
+    assert(/^[0-9A-F]{4}(-[0-9A-F]{4}){3}$/.test(s.claudeSyncKeyId), `fingerprint: ${s.claudeSyncKeyId}`);
+    assert(!fs.readFileSync(CONFIG, 'utf8').includes(keyText.slice(16)), 'the key is not in config.json');
+    assert(fs.readFileSync(keyFile, 'utf8').includes(keyText), 'the key is in the settings folder');
+    assert(JSON.parse(fs.readFileSync(path.join(SYNC.folder, 'shellman-sync.json'), 'utf8')).keyId === s.claudeSyncKeyId, 'the sync folder has the key check');
+  });
+
+  await step("Claude sync: a Claude terminal's conversation is mirrored, encrypted, when its terminal closes", async () => {
+    const project = path.join(SYNC.claude, 'projects', encode(SYNC.work));
+    fs.mkdirSync(project, { recursive: true });
+    const lines = [{ type: 'user', cwd: SYNC.work, sessionId: id, message: { role: 'user', content: 'hi' } }, { type: 'ai-title', aiTitle: 'E2E synced conversation', sessionId: id }];
+    fs.writeFileSync(path.join(project, `${id}.jsonl`), lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
+    // A terminal whose Claude conversation has started; no Claude needs to run for it to be mirrored.
+    await ev(`void __t.ws.open({ name: 'synced', cwd: ${js(SYNC.work)}, command: '', shellId: '', env: {}, color: '', sessionId: null, claudeId: ${js(id)}, claudeStarted: true }, 'tab')`);
+    await sleep(1500);
+    await ev(`__t.ws.closePane(__t.active().id)`);
+    const meta = path.join(SYNC.folder, 'LAPTOP', `${id}.meta.shmc`);
+    const end = Date.now() + 20000;
+    while (!fs.existsSync(meta) && Date.now() < end) await sleep(250);
+    const status = await ev(`window.__TAURI_INTERNALS__.invoke('claude_sync_status')`);
+    assert(fs.existsSync(meta) && fs.existsSync(path.join(SYNC.folder, 'LAPTOP', `${id}.shmc`)), `mirrored into LAPTOP (sync status: ${JSON.stringify(status)})`);
+    for (const f of [meta, path.join(SYNC.folder, 'LAPTOP', `${id}.shmc`)]) {
+      const bytes = fs.readFileSync(f).toString('latin1');
+      assert(bytes.startsWith('SHMC') && !bytes.includes('E2E synced') && !bytes.includes('laptop-app'), `encrypted: ${path.basename(f)}`);
+    }
+  });
+
+  await step('Claude sync: another computer refuses a wrong key, takes the right one and imports the conversation', async () => {
+    // The other computer: its own name, the key typed in, and none of this conversation's files.
+    fs.rmSync(path.join(SYNC.claude, 'projects'), { recursive: true, force: true });
+    await openSyncSettings();
+    await ev(`${button('Remove key')}.click()`);
+    await waitFor(`!!${button('Remove')}`, 2000, 'confirm');
+    await ev(`${button('Remove')}.click()`);
+    await waitFor(`/Enter key/.test(${keyBox})`, 2000, 'key removed');
+    assert(!fs.existsSync(keyFile), 'key file deleted');
+    await typeInto(machineInput, 'DESKTOP');
+    await enterKey('shellman-sync-1:typo');
+    await waitFor(`/typo/.test(${topDialog}.querySelector('.field-error').textContent)`, 3000, 'typo refused');
+    await ev(`${button('Cancel')}.click()`);
+    await enterKey(anotherKey());
+    await waitFor(`/This sync folder uses the key/.test(${topDialog}.querySelector('.field-error').textContent)`, 3000, 'another key refused');
+    await ev(`${button('Cancel')}.click()`);
+    await enterKey(keyText);
+    await waitFor(`/Key set/.test(${keyBox})`, 3000, 'the right key taken');
+    await saveSettings();
+
+    await click('.new-tab-menu');
+    await waitFor(`!![...document.querySelectorAll('.menu-item')].find((m) => m.textContent.includes('Import Claude conversation'))`, 2000, 'menu');
+    await ev(`[...document.querySelectorAll('.menu-item')].find((m) => m.textContent.includes('Import Claude conversation')).click()`);
+    const row = `[...document.querySelectorAll('.sync-row')].find((r) => r.textContent.includes('E2E synced conversation'))`;
+    await waitFor(`!!${row}`, 10000, 'listed');
+    assert(/LAPTOP/.test(await ev(`${row}.textContent`)), 'says which computer');
+    await shot(path.join(OUT, 'sync-2-import.png'));
+    await ev(`${row}.click()`);
+    await waitFor(`/Resume it in/.test(${topDialog}.textContent)`, 3000, 'asks where');
+    await typeInto(`.dialog input.mono`, SYNC.target);
+    const before = await ev(`__t.panes().length`);
+    await ev(`${button('Import')}.click()`);
+    await waitFor(`__t.panes().length === ${before + 1}`, 5000, 'resumed in a new tab');
+    const spec = await ev(`(({ cwd, claudeId, claudeStarted, sessionId }) => ({ cwd, claudeId, claudeStarted, sessionId }))(__t.active().spec)`);
+    assert(spec.claudeId === id && spec.claudeStarted && spec.cwd === SYNC.target, `resumes it there: ${JSON.stringify(spec)}`);
+    assert(spec.sessionId === 'e2e-sync-session', `with the folder's saved Claude session: ${spec.sessionId}`);
+    await waitFor(`__t.text().includes(${js(`fake-claude --resume ${id}`)})`, 15000, 'claude --resume started');
+    assert(fs.existsSync(path.join(SYNC.claude, 'projects', encode(SYNC.target), `${id}.jsonl`)), "in Claude's folder for the target");
+    await ev(`__t.ws.closePane(__t.active().id)`);
+  });
+
+  await step('Claude sync: a key kept in 1Password replaces it, and another computer reads it from there', async () => {
+    await openSyncSettings();
+    await ev(`${button('Replace key…')}.click()`);
+    await waitFor(`!!${button('New key in 1Password')}`, 2000, 'asks how');
+    await ev(`${button('New key in 1Password')}.click()`);
+    await waitFor(`/op:\\/\\/e2evault\\/e2eitem1\\/password/.test(${topDialog}.textContent)`, 20000, 'saved in 1Password');
+    await ev(`${button('Done')}.click()`);
+    await saveSettings();
+    const s = await savedConfig((x) => x.claudeSyncKeySource === '1password');
+    assert(s.claudeSyncKeySource === '1password' && s.claudeSyncKeyRef === 'op://e2evault/e2eitem1/password', `settings: ${JSON.stringify(s)}`);
+    assert(!fs.existsSync(keyFile), 'no key file with 1Password');
+    assert(JSON.parse(fs.readFileSync(path.join(SYNC.folder, 'shellman-sync.json'), 'utf8')).keyId === s.claudeSyncKeyId, 'the folder has the new key');
+
+    await openSyncSettings();
+    await ev(`${button('Remove key')}.click()`);
+    await waitFor(`!!${button('Remove')}`, 2000, 'confirm');
+    await ev(`${button('Remove')}.click()`);
+    await waitFor(`/Use key from 1Password/.test(${keyBox})`, 2000, 'key removed');
+    await ev(`${button('Use key from 1Password…')}.click()`);
+    await waitFor(`${topDialog}.querySelector('input') === document.activeElement`, 2000, 'reference dialog');
+    await type('op://e2evault/e2eitem1/password');
+    await ev(`${button('Use key')}.click()`);
+    await waitFor(`/Key set/.test(${keyBox}) && ${keyBox}.includes(${js(s.claudeSyncKeyId)})`, 20000, 'read from 1Password');
+    await saveSettings();
+  });
+}
+
 if (phase === 'quit') {
   const { execSync } = await import('node:child_process');
   const pings = () =>
@@ -2399,4 +2608,13 @@ console.log(`\n${passed} passed, ${failures.length} failed${failures.length ? ':
 c.close();
 child.kill();
 await portFree().catch(() => undefined);
+if (SYNC) {
+  // Later phases run without these folders: sync off again, and its files gone.
+  const config = JSON.parse(fs.readFileSync(CONFIG, 'utf8'));
+  config.settings = { ...config.settings, claudeSyncFolder: '', claudeSyncKeySource: 'none', claudeSyncKeyRef: '', claudeSyncKeyId: '', opPath: '' };
+  config.sessions = config.sessions.filter((s) => s.id !== 'e2e-sync-session');
+  fs.writeFileSync(CONFIG, JSON.stringify(config));
+  fs.rmSync(path.join(process.env.SHELLMAN_CONFIG_DIR, 'claude-sync.key'), { force: true });
+  fs.rmSync(SYNC.root, { recursive: true, force: true });
+}
 process.exit(failures.length ? 1 : 0);

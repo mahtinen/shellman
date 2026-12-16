@@ -27,6 +27,11 @@ tauri-plugin-updater = { version = "2.14", default-features = false, features = 
 tauri-plugin-process = "2"
 tauri-plugin-single-instance = "2"
 notify = { version = "8", default-features = false }
+# Claude conversation sync: files in the sync folder are encrypted (AES-256-GCM) and compressed.
+aes-gcm = "0.10"
+sha2 = "0.10"
+flate2 = "1"
+zeroize = "1"
 
 [profile.release]
 # Optimise for a small, fast binary.
