@@ -41,7 +41,7 @@ pub fn recent(claude_dir: &Path, cwd: &str, linux: bool, limit: usize) -> Vec<Co
     let Ok(dirs) = std::fs::read_dir(claude_dir.join("projects")) else { return Vec::new() };
     let mut files: Vec<(u64, std::path::PathBuf)> = dirs
         .flatten()
-        .filter(|d| d.file_name().to_str().is_some_and(|n| n == name || n.starts_with(&format!("{prefix}-"))))
+        .filter(|d| d.file_name().to_str().is_some_and(|n| same_name(n, &name, linux) || starts_with_name(n, &format!("{prefix}-"), linux)))
         .flat_map(|d| std::fs::read_dir(d.path()).into_iter().flatten().flatten())
         .filter(|f| f.path().extension().is_some_and(|e| e == "jsonl"))
         .filter_map(|f| {
@@ -60,7 +60,7 @@ pub fn recent(claude_dir: &Path, cwd: &str, linux: bool, limit: usize) -> Vec<Co
             // Claude files a conversation under the folder it started in, and resumes it only there.
             let dir = path.parent()?.file_name()?.to_str()?;
             let started = project_dir_name(ran_in.trim_end_matches(['\\', '/']));
-            (dir == started || started.len() > MAX_DIR_NAME && dir.starts_with(&started[..MAX_DIR_NAME])).then_some(())?;
+            (same_name(dir, &started, linux) || started.len() > MAX_DIR_NAME && starts_with_name(dir, &started[..MAX_DIR_NAME], linux)).then_some(())?;
             let subfolder = subfolder(&ran_in, cwd, linux)?;
             Some(Conversation { id, title, modified, subfolder })
         })
@@ -97,6 +97,17 @@ fn last_cwd(part: &[u8], cut: bool) -> Option<String> {
 /// (`C:\Projects\app` → `C--Projects-app`), counted in UTF-16 like Claude does.
 pub fn project_dir_name(cwd: &str) -> String {
     cwd.chars().flat_map(|c| if c.is_ascii_alphanumeric() { vec![c] } else { vec!['-'; c.len_utf16()] }).collect()
+}
+
+/// Claude's folder names compared. Windows names are the same in any case, and Claude keeps using the
+/// folder it made first: `c--app`, made by a Claude started in `c:\app`, also holds `C:\app`'s
+/// conversations. Inside WSL case matters.
+fn same_name(a: &str, b: &str, linux: bool) -> bool {
+    if linux { a == b } else { a.eq_ignore_ascii_case(b) }
+}
+
+fn starts_with_name(s: &str, start: &str, linux: bool) -> bool {
+    s.get(..start.len()).is_some_and(|head| same_name(head, start, linux))
 }
 
 fn is_uuid(s: &str) -> bool {
@@ -303,6 +314,21 @@ not json"#,
         let got: Vec<_> = recent(&dir, cwd, false, 10).into_iter().map(|c| (c.id, c.title, c.subfolder)).collect();
         assert_eq!(got, [("00000000-0000-4000-8000-00000000000f".into(), "Moved".into(), String::new()), ("00000000-0000-4000-8000-00000000000b".into(), "hello".into(), r".claude\worktrees\x".into()), ("00000000-0000-4000-8000-00000000000a".into(), "First".into(), String::new())]);
         assert_eq!(recent(&dir, cwd, false, 1).len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn recent_finds_a_folder_named_in_other_case() {
+        // Claude first ran from `c:\Projects\app`; later runs from `C:\Projects\app` write there too.
+        let dir = temp_dir("case");
+        let user = |cwd: &str| format!(r#"{{"type":"user","cwd":{}}}"#, serde_json::to_string(cwd).unwrap());
+        write(&dir, "c--Projects-app", "00000000-0000-4000-8000-00000000000a", &[&user(r"C:\Projects\app"), r#"{"type":"ai-title","aiTitle":"Upper"}"#]);
+        write(&dir, "c--Projects-app", "00000000-0000-4000-8000-00000000000b", &[&user(r"c:\Projects\app"), r#"{"type":"ai-title","aiTitle":"Lower"}"#]);
+        let titles = |cwd: &str, linux: bool| recent(&dir, cwd, linux, 10).into_iter().map(|c| c.title).collect::<Vec<_>>();
+        assert_eq!(titles(r"C:\Projects\app", false), ["Lower", "Upper"]);
+        // Inside WSL case matters.
+        write(&dir, "-home-me-App", "00000000-0000-4000-8000-00000000000c", &[&user("/home/me/App"), r#"{"type":"ai-title","aiTitle":"Other"}"#]);
+        assert!(titles("/home/me/app", true).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
